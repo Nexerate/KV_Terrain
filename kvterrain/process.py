@@ -674,6 +674,10 @@ def run_process(
             base_report["guide_lines"] = guide_river_lines(
                 leaf, plan, river_net.segments, water_leaf.type, lake_surf,
                 margin_m=2.0 * (hi - lo) / 65535.0)
+            # The river mouths opened inlet throats in the shore ring, checked
+            # only against a carved world; on base ground the ring closes again.
+            base_report["shore_samples_resealed"] = shoreline.seal_shores(
+                leaf, water_leaf, lake_surf, edge_is_shore=lake_edge_is_shore)
         del leaf_uncarved, leaf_bed_uncarved, bed_target, river_surf_measured, shaped_profiles
 
         # 7. THE DEPRESSION HIERARCHY, on the heights exactly as they will be
