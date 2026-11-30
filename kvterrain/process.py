@@ -672,7 +672,7 @@ def run_process(
                 leaf, leaf_uncarved, leaf_bed_uncarved, river_surf, water_leaf.type)
             lo, hi = core.resolve_height_range(leaf, height_min, height_max)
             base_report["guide_lines"] = guide_river_lines(
-                leaf, plan, river_net.segments, water_leaf.type,
+                leaf, plan, river_net.segments, water_leaf.type, lake_surf,
                 margin_m=2.0 * (hi - lo) / 65535.0)
         del leaf_uncarved, leaf_bed_uncarved, bed_target, river_surf_measured, shaped_profiles
 
@@ -983,8 +983,8 @@ def _line_cells(r: np.ndarray, c: np.ndarray) -> np.ndarray:
 
 
 def guide_river_lines(leaf: np.ndarray, plan, segments: list,
-                      water_type: np.ndarray, margin_m: float,
-                      passes: int = 2) -> dict:
+                      water_type: np.ndarray, lake_surf: np.ndarray,
+                      margin_m: float, passes: int = 2) -> dict:
     """
     One sample wide along every open-channel centreline, in place on `leaf`: the
     ground never rises going downstream and stays `margin_m` below every sample
@@ -992,8 +992,11 @@ def guide_river_lines(leaf: np.ndarray, plan, segments: list,
     steepest-descent walk on base ground follows the river. The margin must
     outlast packing (two height codes), or the line and its banks pack to one
     flat. Only lowers, and never inside a lake. Two passes, so a tributary
-    lowered at a confluence is seen by the reach below it.
+    lowered at a confluence is seen by the reach below it. A line sample beside a
+    lake never goes below that lake's level, so the line cannot drain the lake.
     """
+    from scipy.ndimage import maximum_filter
+
     from . import rivernet, water
 
     SY, SX = leaf.shape
@@ -1008,6 +1011,8 @@ def guide_river_lines(leaf: np.ndarray, plan, segments: list,
         paths.append(cells)
         line[cells[:, 0], cells[:, 1]] = True
     beside = ~lake & ~line
+    hold = maximum_filter(np.where(np.isfinite(lake_surf), lake_surf, -np.inf)
+                          .astype(np.float32), size=3)
     before = leaf.copy()
     for _ in range(passes):
         for cells in paths:
@@ -1020,7 +1025,7 @@ def guide_river_lines(leaf: np.ndarray, plan, segments: list,
                 c0, c1 = max(c - 1, 0), min(c + 2, SX)
                 nb = leaf[r0:r1, c0:c1][beside[r0:r1, c0:c1]]
                 low = float(nb.min()) - margin_m if nb.size else np.inf
-                p = min(float(leaf[r, c]), low, prev)
+                p = min(float(leaf[r, c]), max(min(low, prev), float(hold[r, c])))
                 if p < leaf[r, c]:
                     leaf[r, c] = p
                 prev = p
