@@ -253,8 +253,8 @@ def test_area_depth_marks_area_rivers_and_round_trips():
     leaf = np.full((SY, SX), 100.0, dtype=np.float32)
     wtype = np.full((SY, SX), water.TYPE_RIVER, dtype=np.uint8)
     t = water.sample_grid_transform(plan, level=0)
-    x0, y0 = t @ (10, 20)
-    x1, y1 = t @ (30, 10)
+    x0, y0 = t.c + 10 * t.a, t.f + 20 * t.e
+    x1, y1 = t.c + 30 * t.a, t.f + 10 * t.e
     area = box(min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
     idx, carved = process._area_river_beds(plan, area, leaf, wtype)
     assert 0 < idx.size < SY * SX
