@@ -81,10 +81,12 @@ class ShoreParams:
     # stands this far above the level somewhere (a rock); lower bumps are
     # vegetation on a boggy lake (reeds, sedge, floating mats), and are water.
     island_min_m: float = 1.0
-    # Scanned land outside the outline but below the level joins the lake when
-    # the low patch is enclosed within this distance of the outline and no larger
-    # than the lake; otherwise the lake is sealed against it.
-    max_extension_m: float = 50.0
+    # Scanned ground outside the outline but below the level joins the lake when
+    # the low patch is enclosed: it holds no other lake and reaches neither the map
+    # edge nor further than this from the outline. Water there spills only through
+    # the lake, so it stands at the lake's level. Otherwise the lake is sealed
+    # against it.
+    extension_window_m: float = 500.0
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -99,41 +101,40 @@ class Shores:
 
 def _extend_over_low_ground(wg, ground, lid, L, sl, *, spacing_m, p, island):
     """Join to lake `lid` the scanned land outside its outline that lies below its
-    level, where that low patch is enclosed: it reaches neither the map edge nor
-    further than `max_extension_m` from the outline, and is no larger than the
-    lake. Returns how many samples joined."""
+    level, where that low ground is enclosed: connected through ground below the
+    level (rivers included) it reaches no other lake, no map edge and nothing
+    further than `extension_window_m` from the outline. Such ground can only spill
+    through the lake, so it stands at the lake's level and is the lake's water.
+    Returns how many samples joined."""
     from . import water as kvwater
 
     H, W = ground.shape
-    pad = int(np.ceil(p.max_extension_m / spacing_m)) + 2
+    pad = int(np.ceil(p.extension_window_m / spacing_m)) + 2
     r0, r1 = max(sl[0].start - pad, 0), min(sl[0].stop + pad, H)
     c0, c1 = max(sl[1].start - pad, 0), min(sl[1].stop + pad, W)
     t = wg.type[r0:r1, c0:c1]
     ids = wg.lake_id[r0:r1, c0:c1]
     lake = (t == kvwater.TYPE_LAKE) & (ids == lid)
     s = ground[r0:r1, c0:c1]
-    low = (t == kvwater.TYPE_LAND) & np.isfinite(s) & (s < L) & ~island[r0:r1, c0:c1]
-    if not low.any():
+    below = np.isfinite(s) & (s < L) & ~lake & ~island[r0:r1, c0:c1]
+    if not (below & (t == kvwater.TYPE_LAND)).any():
         return 0
-    lbl, n = label(low, structure=K8)
-    touching = np.unique(lbl[binary_dilation(lake, K8) & low])
+    lbl, n = label(below, structure=K8)
+    touching = np.unique(lbl[binary_dilation(lake, K8) & below])
     touching = touching[touching > 0]
     if touching.size == 0:
         return 0
-    from scipy.ndimage import distance_transform_edt
-    dist = distance_transform_edt(~lake) * spacing_m
-    on_edge = np.zeros_like(low)
-    on_edge[0, :] = on_edge[-1, :] = True
-    on_edge[:, 0] = on_edge[:, -1] = True
-    budget = int(lake.sum())
-    joined = np.zeros_like(low)
-    for k in touching:
-        comp = lbl == k
-        if (comp & on_edge).any():            # the map edge, or beyond the window
-            continue
-        if float(dist[comp].max()) > p.max_extension_m or comp.sum() > budget:
-            continue
-        joined |= comp
+    leaks = np.zeros(n + 1, bool)
+    window_edge = np.zeros_like(below)
+    window_edge[0, :] = window_edge[-1, :] = True
+    window_edge[:, 0] = window_edge[:, -1] = True
+    leaks[lbl[below & window_edge]] = True
+    leaks[lbl[below & (t == kvwater.TYPE_LAKE)]] = True
+    keep = np.zeros(n + 1, bool)
+    keep[touching] = True
+    keep &= ~leaks
+    keep[0] = False
+    joined = keep[lbl] & (t == kvwater.TYPE_LAND)
     rr, cc = np.nonzero(joined)
     wg.type[rr + r0, cc + c0] = kvwater.TYPE_LAKE
     wg.lake_id[rr + r0, cc + c0] = lid
@@ -180,7 +181,7 @@ def split_shores(wg, ground: np.ndarray, *, spacing_m: float = 5.0,
                                            spacing_m=spacing_m, p=p, island=island)
         rep["ground_samples_joined"] = rep.get("ground_samples_joined", 0) + extended
         if extended:
-            pad = int(np.ceil(p.max_extension_m / spacing_m)) + 2
+            pad = int(np.ceil(p.extension_window_m / spacing_m)) + 2
             sl = (slice(max(sl[0].start - pad, 0), min(sl[0].stop + pad, H)),
                   slice(max(sl[1].start - pad, 0), min(sl[1].stop + pad, W)))
         r0, r1 = max(sl[0].start - 1, 0), min(sl[0].stop + 1, H)

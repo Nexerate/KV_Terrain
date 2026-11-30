@@ -133,3 +133,35 @@ def test_only_samples_that_would_let_the_lake_drain_are_sealed():
     assert (sealed <= (lake & binary_dilation(ditch, structure=np.ones((3, 3), bool)))).all()
     ring = lake & binary_dilation(~lake, structure=np.ones((3, 3), bool))
     assert (bed[ring & ~sealed] < LEVEL).all()
+
+
+def test_a_wide_enclosed_pool_behind_the_shore_joins_the_lake():
+    # A flat 0.7 m under the level, beyond a shore at the level, enclosed by land
+    # above it: it spills only through the lake, so it is the lake's water and the
+    # shore between them is not sealed into a rim.
+    wg, ground, outline = _world()
+    ground = np.where(outline, ground, np.maximum(ground, LEVEL + 0.5)).astype(np.float32)
+    rr, cc = np.mgrid[0:N, 0:N]
+    pool = ~outline & (np.abs(rr - C) <= 4) & (cc >= C + 16) & (cc <= C + 27)
+    ground[pool] = LEVEL - 0.7
+    sh = shoreline.split_shores(wg, ground, spacing_m=5.0)
+    assert (wg.type[pool] == water.TYPE_LAKE).all() and (wg.lake_id[pool] == 1).all()
+    surf = wg.lake_surface_moh()
+    bed = np.where(wg.type == water.TYPE_LAKE, np.minimum(ground, LEVEL - 0.3), ground).astype(np.float32)
+    assert shoreline.seal_shores(bed, wg, surf) == 0
+    assert sh.report["ground_samples_joined"] == int(pool.sum())
+
+
+def test_low_ground_that_reaches_another_lake_is_not_joined():
+    wg, ground, outline = _world()
+    ground = np.where(outline, ground, np.maximum(ground, LEVEL + 0.5)).astype(np.float32)
+    rr, cc = np.mgrid[0:N, 0:N]
+    channel = ~outline & (rr == C) & (cc >= C + 16) & (cc <= C + 25)
+    ground[channel] = LEVEL - 1.0
+    other = (np.abs(rr - C) <= 2) & (cc >= C + 26) & (cc <= C + 29)
+    wg.type[other] = water.TYPE_LAKE
+    wg.lake_id[other] = 2
+    wg.lake_table[2] = {"hoyde_moh": LEVEL - 2.0}
+    ground[other] = LEVEL - 2.5
+    shoreline.split_shores(wg, ground, spacing_m=5.0)
+    assert (wg.type[channel] == water.TYPE_LAND).all()
