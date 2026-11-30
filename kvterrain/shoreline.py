@@ -81,7 +81,7 @@ class ShoreParams:
     # stands this far above the level somewhere (a rock); lower bumps are
     # vegetation on a boggy lake (reeds, sedge, floating mats), and are water.
     island_min_m: float = 1.0
-    # Scanned ground outside the outline but below the level joins the lake when
+    # Scanned land outside the outline but below the level joins the lake when
     # the low patch is enclosed: it holds no other lake and reaches neither the map
     # edge nor further than this from the outline. Water there spills only through
     # the lake, so it stands at the lake's level. Otherwise the lake is sealed
@@ -101,10 +101,15 @@ class Shores:
 
 def _extend_over_low_ground(wg, ground, lid, L, sl, *, spacing_m, p, island):
     """Join to lake `lid` the scanned land outside its outline that lies below its
-    level, where that low ground is enclosed: connected through ground below the
-    level (rivers included) it reaches no other lake, no map edge and nothing
-    further than `extension_window_m` from the outline. Such ground can only spill
-    through the lake, so it stands at the lake's level and is the lake's water.
+    level, where that low ground is enclosed: connected through land below the
+    level it reaches no other lake, no map edge and nothing further than
+    `extension_window_m` from the outline. Such ground can only spill through the
+    lake, so it stands at the lake's level and is the lake's water.
+
+    Rivers neither connect nor leak here. The scan of an outflow lies below the
+    level all the way down its valley, so through rivers every patch on the shore
+    would reach the window's edge. Where a joined patch does meet a river below the
+    level, seal_shores holds the lake against it on base ground.
     Returns how many samples joined."""
     from . import water as kvwater
 
@@ -116,7 +121,8 @@ def _extend_over_low_ground(wg, ground, lid, L, sl, *, spacing_m, p, island):
     ids = wg.lake_id[r0:r1, c0:c1]
     lake = (t == kvwater.TYPE_LAKE) & (ids == lid)
     s = ground[r0:r1, c0:c1]
-    below = np.isfinite(s) & (s < L) & ~lake & ~island[r0:r1, c0:c1]
+    below = (np.isfinite(s) & (s < L) & (t != kvwater.TYPE_RIVER) & ~lake
+             & ~island[r0:r1, c0:c1])
     if not (below & (t == kvwater.TYPE_LAND)).any():
         return 0
     lbl, n = label(below, structure=K8)

@@ -165,3 +165,19 @@ def test_low_ground_that_reaches_another_lake_is_not_joined():
     ground[other] = LEVEL - 2.5
     shoreline.split_shores(wg, ground, spacing_m=5.0)
     assert (wg.type[channel] == water.TYPE_LAND).all()
+
+
+def test_an_outflow_below_the_level_does_not_stop_a_shore_patch_joining():
+    # The outflow's scan runs below the level to the map edge. A low patch on the
+    # shore beside it is still enclosed by land; the river is not its way out.
+    wg, ground, outline = _world()
+    ground = np.where(outline, ground, np.maximum(ground, LEVEL + 0.5)).astype(np.float32)
+    rr, cc = np.mgrid[0:N, 0:N]
+    outflow = ~outline & (rr == C) & (cc < C)
+    wg.type[outflow] = water.TYPE_RIVER
+    ground[outflow] = LEVEL - 1.0
+    patch = ~outline & (rr >= C + 1) & (rr <= C + 3) & (cc >= C - 20) & (cc <= C - 13)
+    ground[patch] = LEVEL - 0.6
+    shoreline.split_shores(wg, ground, spacing_m=5.0)
+    assert patch.any() and (wg.type[patch] == water.TYPE_LAKE).all()
+    assert (wg.type[outflow] == water.TYPE_RIVER).all()
