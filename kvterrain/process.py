@@ -668,8 +668,18 @@ def run_process(
         else:
             depth_by_order_compat = None
         if not trench_in_heights:
+            # A river N50 maps as an area keeps its carved bed, as a lake does:
+            # its shape follows the polygon, which no centreline stamp can.
+            area_bed = None
+            if areas is not None:
+                from rasterio.features import rasterize
+                area_bed = rasterize(
+                    [areas.buffer(plan.spacing_m)], out_shape=leaf.shape,
+                    transform=water.sample_grid_transform(plan, level=0),
+                    fill=0, default_value=1, dtype="uint8").astype(bool)
             base_report = fill_river_trenches(
-                leaf, leaf_uncarved, leaf_bed_uncarved, river_surf, water_leaf.type)
+                leaf, leaf_uncarved, leaf_bed_uncarved, river_surf, water_leaf.type,
+                area_bed)
             lo, hi = core.resolve_height_range(leaf, height_min, height_max)
             base_report["guide_lines"] = guide_river_lines(
                 leaf, plan, river_net.segments, water_leaf.type, lake_surf,
@@ -939,17 +949,23 @@ def run_process(
 
 def fill_river_trenches(leaf: np.ndarray, uncarved: np.ndarray,
                         river_carved: np.ndarray, river_surf: np.ndarray,
-                        water_type: np.ndarray) -> dict:
+                        water_type: np.ndarray,
+                        area_bed: Optional[np.ndarray]) -> dict:
     """
     Base ground, in place on `leaf`: every sample the river carve lowered
     (`river_carved` below `uncarved`) that is not lake goes back up to the river's
     own water level, clamped between the carved bed and the scan. A carved sample
     with no water level (a polyline burnt through a gappy mask) goes back to the
-    scan. Lake beds and river mouths are left as built.
+    scan. Lake beds, river mouths and `area_bed` (rivers mapped as areas) are left
+    as built.
     """
     from . import water
 
     carved = (river_carved < uncarved - 1e-3) & (water_type != water.TYPE_LAKE)
+    kept = 0
+    if area_bed is not None:
+        kept = int((carved & area_bed).sum())
+        carved &= ~area_bed
     level = np.asarray(river_surf)
     has_level = carved & np.isfinite(level)
     no_level = carved & ~has_level
@@ -967,9 +983,12 @@ def fill_river_trenches(leaf: np.ndarray, uncarved: np.ndarray,
                                 structure=np.ones((3, 3), bool), iterations=2)
     river = ((water_type == water.TYPE_RIVER) & near_lake & np.isfinite(level)
              & (leaf < level))
+    if area_bed is not None:
+        river &= ~area_bed
     leaf[river] = level[river]
     return {
         "carved_samples": int(carved.sum()),
+        "area_bed_kept": kept,
         "filled_to_level": int(has_level.sum()),
         "filled_to_scan": int(no_level.sum()),
         "raised_to_surface": int(river.sum()),
