@@ -239,7 +239,8 @@ def test_base_ground_fills_trenches_and_compares(export_dir, tmp_path):
     assert rep["carved_samples"] > 0
     assert exports.check_hierarchy(exp_b)["ok"]
     carved, base = exp_c.read_heights(0), exp_b.read_heights(0)
-    assert (base >= carved - 1e-3).all()
+    # Only the guide lines may sit below the carved ground.
+    assert (base < carved - 1e-3).sum() <= rep["guide_lines"]["lowered_samples"]
     assert (base > carved + 0.05).any()
 
     import importlib.util

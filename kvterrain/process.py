@@ -670,6 +670,8 @@ def run_process(
         if not trench_in_heights:
             base_report = fill_river_trenches(
                 leaf, leaf_uncarved, leaf_bed_uncarved, river_surf, water_leaf.type)
+            base_report["guide_lines"] = guide_river_lines(
+                leaf, plan, river_net.segments, water_leaf.type)
         del leaf_uncarved, leaf_bed_uncarved, bed_target, river_surf_measured, shaped_profiles
 
         # 7. THE DEPRESSION HIERARCHY, on the heights exactly as they will be
@@ -949,13 +951,75 @@ def fill_river_trenches(leaf: np.ndarray, uncarved: np.ndarray,
     leaf[has_level] = np.clip(level[has_level], leaf[has_level], uncarved[has_level])
     leaf[no_level] = np.maximum(leaf[no_level], uncarved[no_level])
     raised = leaf[carved].astype(np.float64) - before
+    # Under a river the ground is its surface: an outlet riffle's crest and the
+    # samples a lake tie-in lifted the level over go up to it, so a lake's spill
+    # is its level and no outflow head is needed.
+    river = ((water_type == water.TYPE_RIVER) & np.isfinite(level)
+             & (leaf < level))
+    leaf[river] = level[river]
     return {
         "carved_samples": int(carved.sum()),
         "filled_to_level": int(has_level.sum()),
         "filled_to_scan": int(no_level.sum()),
+        "raised_to_surface": int(river.sum()),
         "fill_median_m": round(float(np.median(raised)), 3) if raised.size else 0.0,
         "fill_p95_m": round(float(np.percentile(raised, 95)), 3) if raised.size else 0.0,
         "fill_max_m": round(float(raised.max()), 3) if raised.size else 0.0,
+    }
+
+
+def _line_cells(r: np.ndarray, c: np.ndarray) -> np.ndarray:
+    """(row, col) of an 8-connected path through consecutive vertex samples."""
+    out = [(int(r[0]), int(c[0]))]
+    for i in range(1, r.size):
+        r0, c0 = out[-1]
+        r1, c1 = int(r[i]), int(c[i])
+        n = max(abs(r1 - r0), abs(c1 - c0))
+        for k in range(1, n + 1):
+            out.append((r0 + round((r1 - r0) * k / n), c0 + round((c1 - c0) * k / n)))
+    return np.asarray(out, dtype=np.intp)
+
+
+def guide_river_lines(leaf: np.ndarray, plan, segments: list,
+                      water_type: np.ndarray, passes: int = 2) -> dict:
+    """
+    One sample wide along every open-channel centreline, in place on `leaf`: the
+    ground never rises going downstream and stays below any land beside it, so a
+    steepest-descent walk on base ground follows the river. Only lowers, and
+    never inside a lake. Two passes, so a tributary lowered at a confluence is
+    seen by the reach below it.
+    """
+    from . import rivernet, water
+
+    SY, SX = leaf.shape
+    land = water_type == water.TYPE_LAND
+    lake = water_type == water.TYPE_LAKE
+    before = leaf.copy()
+    for _ in range(passes):
+        for s in segments:
+            if s.xy is None or len(s.xy) < 2:
+                continue
+            ri, ci = rivernet._nearest_idx(plan, np.asarray(s.xy))
+            cells = _line_cells(ri, ci)
+            prev = np.inf
+            for r, c in cells:
+                if lake[r, c]:
+                    prev = np.inf
+                    continue
+                r0, r1 = max(r - 1, 0), min(r + 2, SY)
+                c0, c1 = max(c - 1, 0), min(c + 2, SX)
+                nb = leaf[r0:r1, c0:c1][land[r0:r1, c0:c1]]
+                low = float(nb.min()) - 0.01 if nb.size else np.inf
+                p = min(float(leaf[r, c]), low, prev)
+                if p < leaf[r, c]:
+                    leaf[r, c] = p
+                prev = p
+    cut = (before - leaf)[before > leaf].astype(np.float64)
+    return {
+        "lowered_samples": int(cut.size),
+        "lowered_median_m": round(float(np.median(cut)), 3) if cut.size else 0.0,
+        "lowered_p95_m": round(float(np.percentile(cut, 95)), 3) if cut.size else 0.0,
+        "lowered_max_m": round(float(cut.max()), 3) if cut.size else 0.0,
     }
 
 
