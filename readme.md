@@ -281,7 +281,7 @@ default, or the legacy `ramp`), the terrain model's `--lake-slope-ratio`,
 `--river-vertex-stride-m`, `--tile-cells`, `--hmin` / `--hmax`, and the
 `--(no-)estimate-lake-levels` / `--(no-)lake-perimeter-cap` pair,
 `--(no-)correct-lake-levels` with `--lake-level-max-above-shore` (default 2 m),
-`--lake-level-max-above-scan` (default 1 m) and `--lake-level-max-below-scan`
+`--lake-level-max-above-scan` (default 0.2 m) and `--lake-level-max-below-scan`
 (default 0.5 m), and
 the water-redesign switches `--(no-)downhill-river-bed`, `--(no-)lake-edge-is-shore`,
 `--(no-)lake-shore-8-connected` and `--(no-)hierarchy` (all on by default). `build`
@@ -607,13 +607,14 @@ Where the surface comes from:
   corrected, mostly small unnamed ponds, by a median 8.0 m and at most 14.0 m;
   The p90 test cannot see a lake cut into a slope, whose high bank holds the p90
   up, so a second test lowers the same way a `hoyde` more than
-  `--lake-level-max-above-scan` (default **1 m**) above **both** the lake's own
-  flown water (the DTM estimate) and the **10th percentile** of that ring: water
-  over its own surface and over the low side of its shore. A drawn-down lake still
+  `--lake-level-max-above-scan` (default **0.2 m**) above the lake's own flown
+  water (the DTM estimate) that would spill the lake over its polygon: at least
+  five land samples beside the polygon lie below the level and more than 0.1 m
+  above the flown water, dry when flown. Kept, the shore seal holds such a lake on
+  a rim of zero depth with that land behind it filled to the same level, a second
+  shore; NVE's whole-metre levels cause most of them. A drawn-down lake still
   passes, because its shore stands above its level; regulated reservoirs are
-  skipped. On Lierne 85 levels are lowered this way (187 ha;
-  a median 2.1 m, at most 7.9 m; Hestbergtjønna 6.5 m, Vester-Rømmervatnet 1.7 m);
-  the manifest's `water_surface.lake_levels.correction.lakes` lists each one, with
+  skipped. The manifest's `water_surface.lake_levels.correction.lakes` lists each one, with
   the `test` that caught it.
   **The mirror exception is a `hoyde` below the lake's own flown water:** one more
   than `--lake-level-max-below-scan` (default **0.5 m**) below the same DTM estimate,

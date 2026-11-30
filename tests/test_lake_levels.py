@@ -158,10 +158,11 @@ def test_published_level_above_all_the_shore_is_corrected():
 
 
 def test_published_level_near_the_shore_is_kept():
-    # Flown water at 100 m, shore at 105 m: anything up to a metre over the shore
-    # could be a drawn-down lake.
+    # Flown water at 100 m, shore at 105 m: a regulated lake up to a metre over
+    # the shore could be drawn down.
     for hoyde in (104.0, 105.9):
         h, wg = correction_world(hoyde)
+        wg.lake_table[1]["regulated"] = True
         water.apply_estimated_levels(wg, h)
         assert wg.lake_table[1]["level_source"] == water.LEVEL_SOURCE_NVE
         assert wg.lake_table[1]["level_m"] == hoyde
@@ -184,7 +185,7 @@ def test_a_level_above_its_water_and_low_shore_on_a_slope_is_lowered():
     info = wg.lake_table[1]
     assert info["level_source"] == water.LEVEL_SOURCE_CORRECTED, rep["correction"]
     assert 99.5 <= info["level_m"] <= 100.5
-    assert rep["correction"]["lakes"][0]["test"] == "above_scan_and_shore_p10"
+    assert rep["correction"]["lakes"][0]["test"] == "overflows_polygon"
     # The p90 test alone does not see it.
     h, wg = slope_world(104.0)
     water.apply_estimated_levels(wg, h, max_above_scan_m=None)
@@ -195,9 +196,27 @@ def test_lowering_on_a_slope_spares_reservoirs_and_near_levels():
     h, wg = slope_world(104.0, regulated=True)
     water.apply_estimated_levels(wg, h)
     assert wg.lake_table[1]["level_m"] == 104.0
-    h, wg = slope_world(101.0)                        # within a metre of its water
+    h, wg = slope_world(100.4)                        # below its low bank
     water.apply_estimated_levels(wg, h)
     assert wg.lake_table[1]["level_source"] == water.LEVEL_SOURCE_NVE
+
+
+def test_a_level_that_would_spill_over_the_polygon_is_lowered_to_its_water():
+    # Flown water at 100 m, the low bank dry at 100.5 m: a published 101 m would
+    # flood the bank, which the polygon and the scan both say is land.
+    h, wg = slope_world(101.0)
+    rep = water.apply_estimated_levels(wg, h)
+    info = wg.lake_table[1]
+    assert info["level_source"] == water.LEVEL_SOURCE_CORRECTED, rep["correction"]
+    assert 99.9 <= info["level_m"] <= 100.1
+    assert rep["correction"]["lakes"][0]["test"] == "overflows_polygon"
+
+
+def test_a_level_a_hand_over_its_water_is_kept():
+    # Within NVE's usual offset over the flown water, the bank is not flooded far.
+    h, wg = slope_world(100.15)
+    water.apply_estimated_levels(wg, h)
+    assert wg.lake_table[1]["level_m"] == 100.15
 
 
 def test_a_lake_without_hoyde_touching_its_twin_takes_the_published_level():
