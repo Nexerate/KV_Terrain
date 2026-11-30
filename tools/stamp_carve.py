@@ -64,7 +64,7 @@ def read_rivers(root: str):
 
 
 @njit(cache=True)
-def _stamp(near, target, chords, pass_):
+def _stamp(near, target, surf, chords, pass_):
     SY, SX = near.shape
     for k in range(chords.shape[0]):
         ax, ay, az, aw, ra, bx, by, bz, bw, rb = chords[k]
@@ -105,10 +105,13 @@ def _stamp(near, target, chords, pass_):
                 tg = bed if d > half else bed + max(d - bottom, 0.0) * bank
                 if tg < target[y, x]:
                     target[y, x] = tg
+                    surf[y, x] = surface
 
 
-def stamp(shape, origin_top_row_y: float, spacing: float, segs, widths) -> np.ndarray:
-    """The trench target per sample in metres, +inf where no chord reaches."""
+def stamp(shape, origin_top_row_y: float, spacing: float, segs, widths,
+          reach: float = TOUCH_REACH) -> np.ndarray:
+    """(target, surface) per sample in metres: the trench and the water surface of
+    the chord that cut it, +inf where no chord reaches."""
     rows = []
     for (v, in_lake), w in zip(segs, widths):
         if v.shape[0] < 2:
@@ -118,7 +121,7 @@ def stamp(shape, origin_top_row_y: float, spacing: float, segs, widths) -> np.nd
             continue
         col = v[:, 0] / spacing
         row = (origin_top_row_y - v[:, 1]) / spacing
-        r = np.maximum(0.5 * w / spacing, HALF_WIDTH_FLOOR) + TOUCH_REACH
+        r = np.maximum(0.5 * w / spacing, HALF_WIDTH_FLOOR) + reach
         z = v[:, 2] / spacing
         s = v[:, 3] / spacing
         a = np.stack([col[:-1], row[:-1], z[:-1], s[:-1], r[:-1],
@@ -127,11 +130,13 @@ def stamp(shape, origin_top_row_y: float, spacing: float, segs, widths) -> np.nd
     chords = np.concatenate(rows) if rows else np.zeros((0, 10))
     near = np.full(shape, np.inf, dtype=np.float32)
     target = np.full(shape, np.inf, dtype=np.float32)
-    _stamp(near, target, chords, 0)
-    _stamp(near, target, chords, 1)
+    surf = np.full(shape, np.inf, dtype=np.float32)
+    _stamp(near, target, surf, chords, 0)
+    _stamp(near, target, surf, chords, 1)
     del near
     target *= spacing
-    return target
+    surf *= spacing
+    return target, surf
 
 
 def _pct(a: np.ndarray) -> str:
@@ -141,7 +146,10 @@ def _pct(a: np.ndarray) -> str:
     return f"n={a.size} p5={p[0]:.3f} median={p[1]:.3f} p95={p[2]:.3f}"
 
 
-def measure(carved_root: str, base_root: str) -> dict:
+def measure(carved_root: str, base_root: str, reach: float = TOUCH_REACH,
+            wall_m: float = np.inf) -> dict:
+    """`wall_m`: ground standing more than this above the water surface is a bank
+    or a step and is not cut (the runtime cuts it today: inf)."""
     carved_exp, base_exp = exports.load(carved_root), exports.load(base_root)
     spacing = float(base_exp.manifest["leaf_spacing_m"])
     base = base_exp.read_heights(0)
@@ -149,8 +157,9 @@ def measure(carved_root: str, base_root: str) -> dict:
     # rivers.bin's y is metres north of the origin, the grid's south edge.
     top = (SY - 1) * spacing
     segs, widths = read_rivers(base_root)
-    target = stamp(base.shape, top, spacing, segs, widths)
-    stamped = np.isfinite(target)
+    target, surf = stamp(base.shape, top, spacing, segs, widths, reach)
+    stamped = np.isfinite(target) & (base <= surf + wall_m)
+    del surf
     drawn = np.where(stamped, np.minimum(base, target), base)
     del target
     stamp_cut = base - drawn
@@ -181,5 +190,7 @@ def measure(carved_root: str, base_root: str) -> dict:
 
 
 if __name__ == "__main__":
-    for k, v in measure(sys.argv[1], sys.argv[2]).items():
-        print(f"{k:40s} {v}")
+    for reach, wall in ((TOUCH_REACH, np.inf), (TOUCH_REACH, 0.5), (0.0, 0.5)):
+        print(f"touch reach {reach} samples, walls cut above the surface + {wall} m")
+        for k, v in measure(sys.argv[1], sys.argv[2], reach, wall).items():
+            print(f"  {k:40s} {v}")

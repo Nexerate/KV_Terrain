@@ -957,10 +957,15 @@ def fill_river_trenches(leaf: np.ndarray, uncarved: np.ndarray,
     leaf[has_level] = np.clip(level[has_level], leaf[has_level], uncarved[has_level])
     leaf[no_level] = np.maximum(leaf[no_level], uncarved[no_level])
     raised = leaf[carved].astype(np.float64) - before
-    # Under a river the ground is its surface: an outlet riffle's crest and the
-    # samples a lake tie-in lifted the level over go up to it, so a lake's spill
-    # is its level and no outflow head is needed.
-    river = ((water_type == water.TYPE_RIVER) & np.isfinite(level)
+    # Beside a lake the river's ground is its surface: an outlet riffle's crest
+    # and the samples a lake tie-in lifted the level over go up to it, so a
+    # lake's spill is its level and no outflow head is needed. Only there: a wide
+    # river area's surface can stand metres above its scanned floor far from
+    # the centreline, and that is not ground.
+    from scipy.ndimage import binary_dilation
+    near_lake = binary_dilation(water_type == water.TYPE_LAKE,
+                                structure=np.ones((3, 3), bool), iterations=2)
+    river = ((water_type == water.TYPE_RIVER) & near_lake & np.isfinite(level)
              & (leaf < level))
     leaf[river] = level[river]
     return {
