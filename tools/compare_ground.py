@@ -1,8 +1,8 @@
 """
-Compare two exports of the same dataset: one with river trenches in heights.atlas,
-one built on base ground (`--no-river-trench-in-heights`). Prints what the water
-rework's step 0 needs: lake status, how far lakes stand above their spill, river
-pits, outflow heads, and how many basins still need the runtime's fourth rule.
+Compare two exports of the same dataset, typically one with river trenches in
+heights.atlas (built before base ground) and one on base ground. Prints lake
+status, how far lakes stand above their spill, river pits, outflow heads, and how
+many basins still need the runtime's fourth rule.
 
     python tools/compare_ground.py exports/norefjell exports/norefjell-base
 """

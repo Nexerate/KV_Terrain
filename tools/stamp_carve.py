@@ -1,16 +1,16 @@
 """
-Stamp every mapped river's trench the way the runtime's CarveScatter does, onto a
-base-ground export, and compare the result with the carved export of the same
-code. Step 0 of the water rework: can the runtime cut every trench from rivers.bin
-instead of the exporter baking it into heights.atlas?
+Draw a base-ground export the way the runtime will, and compare it with an export
+that has the trenches in heights.atlas (built before base ground):
 
-    python tools/stamp_carve.py exports/norefjell-p4-carved exports/norefjell-p4-base5
+    python tools/stamp_carve.py exports/norefjell-p4-carved exports/norefjell-river-layer
 
-The stamp is QuadRiverScatter.compute's StampChord at level 0: a capsule per chord,
-each sample takes the profile of its nearest chord, a trapezoid of bank slope
-tan(30 deg) inside a half width of max(w/2, half a sample) + 0.707 samples, and a
-sample the centreline crosses always takes the bed. Chords inside a lake span are
-skipped: a lake's bed is base ground.
+Line rivers get QuadRiverScatter.compute's StampChord at level 0: a capsule per
+chord, each sample takes the profile of its nearest chord, a trapezoid of bank
+slope tan(30 deg) inside a half width of max(w/2, half a sample) + 0.707 samples,
+and a sample the centreline crosses always takes the bed. Chords inside a lake
+span are skipped: a lake's bed is base ground. The cut fades out from full at
+0.5 m above the chord's water surface to none at 1 m, so banks and steps stand.
+Rivers N50 maps as areas take area_depth.atlas instead, and no stamp.
 """
 
 from __future__ import annotations
@@ -108,8 +108,7 @@ def _stamp(near, target, surf, chords, pass_):
                     surf[y, x] = surface
 
 
-def stamp(shape, origin_top_row_y: float, spacing: float, segs, widths,
-          reach: float = TOUCH_REACH) -> np.ndarray:
+def stamp(shape, origin_top_row_y: float, spacing: float, segs, widths) -> np.ndarray:
     """(target, surface) per sample in metres: the trench and the water surface of
     the chord that cut it, +inf where no chord reaches."""
     rows = []
@@ -121,7 +120,7 @@ def stamp(shape, origin_top_row_y: float, spacing: float, segs, widths,
             continue
         col = v[:, 0] / spacing
         row = (origin_top_row_y - v[:, 1]) / spacing
-        r = np.maximum(0.5 * w / spacing, HALF_WIDTH_FLOOR) + reach
+        r = np.maximum(0.5 * w / spacing, HALF_WIDTH_FLOOR) + TOUCH_REACH
         z = v[:, 2] / spacing
         s = v[:, 3] / spacing
         a = np.stack([col[:-1], row[:-1], z[:-1], s[:-1], r[:-1],
@@ -146,10 +145,11 @@ def _pct(a: np.ndarray) -> str:
     return f"n={a.size} p5={p[0]:.3f} median={p[1]:.3f} p95={p[2]:.3f}"
 
 
-def measure(carved_root: str, base_root: str, reach: float = TOUCH_REACH,
-            wall_m: float = np.inf) -> dict:
-    """`wall_m`: ground standing more than this above the water surface is a bank
-    or a step and is not cut (the runtime cuts it today: inf)."""
+WALL_FULL_M = 0.5
+WALL_NONE_M = 1.0
+
+
+def measure(carved_root: str, base_root: str) -> dict:
     carved_exp, base_exp = exports.load(carved_root), exports.load(base_root)
     spacing = float(base_exp.manifest["leaf_spacing_m"])
     base = base_exp.read_heights(0)
@@ -157,13 +157,17 @@ def measure(carved_root: str, base_root: str, reach: float = TOUCH_REACH,
     # rivers.bin's y is metres north of the origin, the grid's south edge.
     top = (SY - 1) * spacing
     segs, widths = read_rivers(base_root)
-    target, surf = stamp(base.shape, top, spacing, segs, widths, reach)
-    stamped = np.isfinite(target) & (base <= surf + wall_m)
+    target, surf = stamp(base.shape, top, spacing, segs, widths)
+    above = base - surf
     del surf
-    drawn = np.where(stamped, np.minimum(base, target), base)
-    del target
-    stamp_cut = base - drawn
-    del drawn
+    cover = np.clip((WALL_NONE_M - above) / (WALL_NONE_M - WALL_FULL_M), 0.0, 1.0)
+    del above
+    cut = np.where(np.isfinite(target), cover * np.maximum(base - target, 0.0), 0.0)
+    del target, cover
+    area = base_exp.read_area_depth(0)
+    in_area = np.isfinite(area)
+    stamp_cut = np.where(in_area, area, cut)
+    del cut, area
     carved = carved_exp.read_heights(0)
     exporter_cut = np.maximum(base - carved, 0.0)
     del carved
@@ -175,7 +179,11 @@ def measure(carved_root: str, base_root: str, reach: float = TOUCH_REACH,
     only_exp = (exporter_cut > 0.01) & (stamp_cut <= 0.01) & off_lake
     only_stamp = (stamp_cut > 0.01) & (exporter_cut <= 0.01) & off_lake
     diff = (stamp_cut - exporter_cut)[either]
+    area_diff = np.abs(stamp_cut - exporter_cut)[either & in_area]
+    line_diff = np.abs(stamp_cut - exporter_cut)[either & ~in_area]
     return {
+        "abs_difference_area_rivers_m": _pct(area_diff),
+        "abs_difference_line_rivers_m": _pct(line_diff),
         "samples_cut_by_either": int(either.sum()),
         "cut_by_both": int(both.sum()),
         "cut_by_exporter_only": int(only_exp.sum()),
@@ -190,7 +198,5 @@ def measure(carved_root: str, base_root: str, reach: float = TOUCH_REACH,
 
 
 if __name__ == "__main__":
-    for reach, wall in ((TOUCH_REACH, np.inf), (TOUCH_REACH, 0.5), (0.0, 0.5)):
-        print(f"touch reach {reach} samples, walls cut above the surface + {wall} m")
-        for k, v in measure(sys.argv[1], sys.argv[2], reach, wall).items():
-            print(f"  {k:40s} {v}")
+    for k, v in measure(sys.argv[1], sys.argv[2]).items():
+        print(f"{k:40s} {v}")

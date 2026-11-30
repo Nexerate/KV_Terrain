@@ -426,6 +426,61 @@ def unpack_surface_u16(packed: np.ndarray, hmin: float, hmax: float) -> np.ndarr
     return out
 
 
+AREA_DEPTH_FILE = "area_depth.atlas"
+
+
+def pack_area_depth_u16(depth: np.ndarray, hmin: float, hmax: float) -> np.ndarray:
+    """0 outside the area rivers; inside, 1 + the depth in height-atlas codes."""
+    step = max(float(hmax) - float(hmin), 1e-6) / 65535.0
+    out = np.zeros(depth.shape, dtype="<u2")
+    w = np.isfinite(depth)
+    if w.any():
+        out[w] = np.clip(np.rint(depth[w].astype(np.float64) / step) + 1.0,
+                         1.0, 65535.0).astype("<u2")
+    return out
+
+
+def export_area_depth_tiles(plan: core.GridPlan, depth_levels: list, out_dir: str,
+                            hmin: float, hmax: float) -> dict:
+    """The bed of every river N50 maps as an area, as a depth below base ground,
+    tiled exactly like the height atlas."""
+    TC = plan.tile_cells
+    TS = TC + 1
+
+    from . import tilepack
+
+    os.makedirs(out_dir, exist_ok=True)
+    tile_count = core.atlas_tile_count(plan.leaf_tiles_x, plan.leaf_tiles_y,
+                                       plan.num_levels)
+    with tilepack.TileWriter(os.path.join(out_dir, AREA_DEPTH_FILE), tile_count,
+                             core.atlas_tile_bytes(TS), 2) as atlas_w:
+        for lvl, depth in enumerate(depth_levels):
+            tiles_x, tiles_y = core.tiles_at_level(
+                plan.leaf_tiles_x, plan.leaf_tiles_y, lvl)
+            SY = depth.shape[0]
+            for ty in range(tiles_y):
+                for tx in range(tiles_x):
+                    r0, c0, _ = core.north_up_tile_slice(SY, TC, tx, ty)
+                    tile = depth[r0:r0 + TS, c0:c0 + TS]
+                    if tile.shape != (TS, TS):
+                        raise RuntimeError(f"bad area depth slice {tile.shape} L{lvl} {tx},{ty}")
+                    atlas_w.write(pack_area_depth_u16(tile, hmin, hmax))
+    return {
+        "atlas_file": AREA_DEPTH_FILE,
+        "atlas_format": core.ATLAS_FORMAT,
+        "bytes": os.path.getsize(os.path.join(out_dir, AREA_DEPTH_FILE)),
+        "dtype": "u16le",
+        "outside_code": 0,
+        "units": "height-atlas codes: (height_max_m - height_min_m) / 65535 per code",
+        "row_order": "north_to_south",
+        "runtime": "code == 0: not an area river, the line stamp applies. "
+                   "Otherwise depth = (code - 1) * code_step; the drawn bed is "
+                   "ground - depth * flow ratio, and the line stamp does not apply.",
+        "coarse_levels": "the depth averaged over the area-river samples below "
+                         "(the height pyramid's filter, NaN outside)",
+    }
+
+
 def export_surface_tiles(plan: core.GridPlan, surface_levels: list, out_dir: str,
                          hmin: float, hmax: float, *,
                          atlas_name: str = core.ATLAS_SURFACE_FILE) -> dict:

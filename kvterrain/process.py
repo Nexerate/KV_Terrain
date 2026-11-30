@@ -205,7 +205,6 @@ def run_process(
     catchment_report = None
     codes0 = None
     audit = None
-    trench_in_heights = True
     base_report = None
     bed_report: dict = {"enabled": False}
     build_hier = False
@@ -305,10 +304,6 @@ def run_process(
         lake_edge_is_shore = bool(opts.pop("lake_edge_is_shore", True))
         lake_shore_8 = bool(opts.pop("lake_shore_8_connected", True))
         build_hier = bool(opts.pop("hierarchy", True))
-        # Off: heights.atlas and everything built on it (hierarchy, labels, flow,
-        # audit) use base ground, with each river trench filled back to the
-        # river's own water level. rivers.bin still describes the trench.
-        trench_in_heights = bool(opts.pop("river_trench_in_heights", True))
 
         # Rasterise-only keys. `include_main_rivers` is a FETCH decision and is
         # meaningless here (the hovedelv layer is either in the dataset or it
@@ -667,17 +662,23 @@ def run_process(
                 for o in range(1, 9)}
         else:
             depth_by_order_compat = None
-        if not trench_in_heights:
-            base_report = fill_river_trenches(
-                leaf, leaf_uncarved, leaf_bed_uncarved, river_surf, water_leaf.type)
-            lo, hi = core.resolve_height_range(leaf, height_min, height_max)
-            base_report["guide_lines"] = guide_river_lines(
-                leaf, plan, river_net.segments, water_leaf.type, lake_surf,
-                margin_m=2.0 * (hi - lo) / 65535.0)
-            # The river mouths opened inlet throats in the shore ring, checked
-            # only against a carved world; on base ground the ring closes again.
-            base_report["shore_samples_resealed"] = shoreline.seal_shores(
-                leaf, water_leaf, lake_surf, edge_is_shore=lake_edge_is_shore)
+        # Base ground: heights.atlas and everything built on it (hierarchy,
+        # labels, flow, audit) carry no river trench. The runtime cuts a line
+        # river's trench from rivers.bin, and an area river's from area_depth.atlas.
+        area_idx, area_carved = _area_river_beds(plan, areas, leaf, water_leaf.type)
+        base_report = fill_river_trenches(
+            leaf, leaf_uncarved, leaf_bed_uncarved, river_surf, water_leaf.type)
+        lo, hi = core.resolve_height_range(leaf, height_min, height_max)
+        base_report["guide_lines"] = guide_river_lines(
+            leaf, plan, river_net.segments, water_leaf.type, lake_surf,
+            margin_m=2.0 * (hi - lo) / 65535.0)
+        # The river mouths opened inlet throats in the shore ring, checked
+        # only against a carved world; on base ground the ring closes again.
+        base_report["shore_samples_resealed"] = shoreline.seal_shores(
+            leaf, water_leaf, lake_surf, edge_is_shore=lake_edge_is_shore)
+        area_depth, base_report["area_rivers"] = _area_depths(
+            leaf, area_idx, area_carved)
+        del area_carved
         del leaf_uncarved, leaf_bed_uncarved, bed_target, river_surf_measured, shaped_profiles
 
         # 7. THE DEPRESSION HIERARCHY, on the heights exactly as they will be
@@ -808,8 +809,19 @@ def run_process(
         res.manifest["atlas"]["surface_file"] = wsurf["atlas_file"]
         res.manifest["atlas"]["bytes_per_sample"][wsurf["atlas_file"]] = 2
         _note_atlas_file(res.manifest, wsurf["atlas_file"], wsurf["bytes"])
+        # NaN outside the area rivers, so each coarse level averages area samples only.
+        area_leaf = np.full(leaf.shape, np.nan, dtype=np.float32)
+        area_leaf.ravel()[area_idx] = area_depth
+        del area_idx, area_depth
+        ad = watersurface.export_area_depth_tiles(
+            plan, core.build_pyramid(area_leaf, plan.num_levels), out_dir,
+            res.height_min, res.height_max)
+        del area_leaf
+        res.manifest["atlas"]["area_depth_file"] = ad["atlas_file"]
+        res.manifest["atlas"]["bytes_per_sample"][ad["atlas_file"]] = 2
+        _note_atlas_file(res.manifest, ad["atlas_file"], ad["bytes"])
+        res.manifest["area_depth"] = ad
         wsurf["lake_count"] = lake_count
-        wsurf["river_trench_in_heights"] = trench_in_heights
         if base_report is not None:
             wsurf["base_ground"] = base_report
         wsurf["lake_levels"] = level_report
@@ -935,6 +947,36 @@ def run_process(
     stages.done()
     res.stage_seconds = stages.seconds
     return res
+
+
+def _area_river_beds(plan, areas, leaf: np.ndarray,
+                     water_type: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Flat indices of the river samples inside an N50 river area (grown by one
+    sample, the clip the river raster used), and their carved heights."""
+    from . import water
+
+    if areas is None or areas.is_empty:
+        return np.zeros(0, dtype=np.intp), np.zeros(0, dtype=np.float32)
+    from rasterio.features import rasterize
+    inside = rasterize([areas.buffer(plan.spacing_m)], out_shape=leaf.shape,
+                       transform=water.sample_grid_transform(plan, level=0),
+                       fill=0, default_value=1, dtype="uint8")
+    idx = np.flatnonzero((inside != 0) & (water_type == water.TYPE_RIVER))
+    return idx, leaf.ravel()[idx].copy()
+
+
+def _area_depths(leaf: np.ndarray, idx: np.ndarray,
+                 carved: np.ndarray) -> tuple[np.ndarray, dict]:
+    """How far each area-river sample's carved bed lies below base ground."""
+    depth = np.maximum(leaf.ravel()[idx] - carved, 0.0).astype(np.float32)
+    cut = depth[depth > 0]
+    return depth, {
+        "samples": int(idx.size),
+        "samples_below_base": int(cut.size),
+        "depth_median_m": round(float(np.median(cut)), 3) if cut.size else 0.0,
+        "depth_p95_m": round(float(np.percentile(cut, 95)), 3) if cut.size else 0.0,
+        "depth_max_m": round(float(cut.max()), 3) if cut.size else 0.0,
+    }
 
 
 def fill_river_trenches(leaf: np.ndarray, uncarved: np.ndarray,

@@ -27,7 +27,7 @@ def test_new_products_and_manifest(export_dir):
     assert atlas["flowdir_file"] == "flowdir.atlas"
     assert atlas["bytes_per_sample"] == {"heights.atlas": 2, "surface.atlas": 2,
                                          "water_id.atlas": 2, "labels.atlas": 4,
-                                         "flowdir.atlas": 1}
+                                         "flowdir.atlas": 1, "area_depth.atlas": 2}
     for f in ("hierarchy.bin", "hypsometry.bin", "catchments.bin", "labels.atlas",
               "flowdir.atlas", "water_audit.json", "lake_islands.bin"):
         assert os.path.exists(os.path.join(export_dir, f))
@@ -225,23 +225,16 @@ def test_repeated_nve_records_become_one_segment():
     assert wf.rivers[1].feature_index == 1
 
 
-def test_base_ground_fills_trenches_and_compares(export_dir, tmp_path):
-    out = str(tmp_path / "base")
-    plan = core.plan_grid(8.30, 61.28, 8.36, 61.31, spacing_m=25.0, tile_cells=32)
-    exp_c = exports.load(export_dir)
-    hmin, hmax = exp_c.height_range
-    core.run_export(plan, out, fetcher=synthetic_height_fetcher, server_url="(demo)",
-                    include_water=True, height_min=hmin, height_max=hmax,
-                    water_opts={"fetcher": water.synthetic_water_features,
-                                "river_trench_in_heights": False})
-    exp_b = exports.load(out)
-    rep = exp_b.manifest["water_surface"]["base_ground"]
+def test_heights_are_base_ground_with_an_area_depth_atlas(export_dir):
+    exp = exports.load(export_dir)
+    rep = exp.manifest["water_surface"]["base_ground"]
     assert rep["carved_samples"] > 0
-    assert exports.check_hierarchy(exp_b)["ok"]
-    carved, base = exp_c.read_heights(0), exp_b.read_heights(0)
-    # Only the guide lines may sit below the carved ground.
-    assert (base < carved - 1e-3).sum() <= rep["guide_lines"]["lowered_samples"]
-    assert (base > carved + 0.05).any()
+    assert exports.check_hierarchy(exp)["ok"]
+    assert exports.check_atlas(exp)["ok"]
+    # The synthetic world has no N50 river areas: every sample is outside one.
+    assert rep["area_rivers"]["samples"] == 0
+    for lvl in range(exp.num_levels):
+        assert not np.isfinite(exp.read_area_depth(lvl)).any()
 
     import importlib.util
     spec = importlib.util.spec_from_file_location(
@@ -249,5 +242,28 @@ def test_base_ground_fills_trenches_and_compares(export_dir, tmp_path):
                                        "compare_ground.py"))
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    res = mod.measure(out)
-    assert res["base_ground"] == rep
+    assert mod.measure(export_dir)["base_ground"] == rep
+
+
+def test_area_depth_marks_area_rivers_and_round_trips():
+    from shapely.geometry import box
+    from kvterrain import process, watersurface
+    plan = core.plan_grid(8.30, 61.28, 8.36, 61.31, spacing_m=25.0, tile_cells=32)
+    SY, SX = plan.samples_y, plan.samples_x
+    leaf = np.full((SY, SX), 100.0, dtype=np.float32)
+    wtype = np.full((SY, SX), water.TYPE_RIVER, dtype=np.uint8)
+    t = water.sample_grid_transform(plan, level=0)
+    x0, y0 = t @ (10, 20)
+    x1, y1 = t @ (30, 10)
+    area = box(min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
+    idx, carved = process._area_river_beds(plan, area, leaf, wtype)
+    assert 0 < idx.size < SY * SX
+    carved -= 1.5
+    values, rep = process._area_depths(leaf, idx, carved)
+    depth = np.full(leaf.shape, np.nan, dtype=np.float32)
+    depth.ravel()[idx] = values
+    assert rep["samples"] == idx.size and rep["depth_max_m"] == 1.5
+    hmin, hmax = 0.0, 655.35
+    code = watersurface.pack_area_depth_u16(depth, hmin, hmax)
+    assert (code == 0).sum() == SY * SX - idx.size
+    assert np.allclose((code.ravel()[idx] - 1) * (hmax - hmin) / 65535.0, 1.5)
