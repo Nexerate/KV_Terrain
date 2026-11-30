@@ -670,8 +670,10 @@ def run_process(
         if not trench_in_heights:
             base_report = fill_river_trenches(
                 leaf, leaf_uncarved, leaf_bed_uncarved, river_surf, water_leaf.type)
+            lo, hi = core.resolve_height_range(leaf, height_min, height_max)
             base_report["guide_lines"] = guide_river_lines(
-                leaf, plan, river_net.segments, water_leaf.type)
+                leaf, plan, river_net.segments, water_leaf.type,
+                margin_m=2.0 * (hi - lo) / 65535.0)
         del leaf_uncarved, leaf_bed_uncarved, bed_target, river_surf_measured, shaped_profiles
 
         # 7. THE DEPRESSION HIERARCHY, on the heights exactly as they will be
@@ -981,26 +983,34 @@ def _line_cells(r: np.ndarray, c: np.ndarray) -> np.ndarray:
 
 
 def guide_river_lines(leaf: np.ndarray, plan, segments: list,
-                      water_type: np.ndarray, passes: int = 2) -> dict:
+                      water_type: np.ndarray, margin_m: float,
+                      passes: int = 2) -> dict:
     """
     One sample wide along every open-channel centreline, in place on `leaf`: the
-    ground never rises going downstream and stays below any land beside it, so a
-    steepest-descent walk on base ground follows the river. Only lowers, and
-    never inside a lake. Two passes, so a tributary lowered at a confluence is
-    seen by the reach below it.
+    ground never rises going downstream and stays `margin_m` below every sample
+    beside it that is neither lake nor another guide sample, so a
+    steepest-descent walk on base ground follows the river. The margin must
+    outlast packing (two height codes), or the line and its banks pack to one
+    flat. Only lowers, and never inside a lake. Two passes, so a tributary
+    lowered at a confluence is seen by the reach below it.
     """
     from . import rivernet, water
 
     SY, SX = leaf.shape
-    land = water_type == water.TYPE_LAND
     lake = water_type == water.TYPE_LAKE
+    paths = []
+    line = np.zeros(leaf.shape, dtype=bool)
+    for s in segments:
+        if s.xy is None or len(s.xy) < 2:
+            continue
+        ri, ci = rivernet._nearest_idx(plan, np.asarray(s.xy))
+        cells = _line_cells(ri, ci)
+        paths.append(cells)
+        line[cells[:, 0], cells[:, 1]] = True
+    beside = ~lake & ~line
     before = leaf.copy()
     for _ in range(passes):
-        for s in segments:
-            if s.xy is None or len(s.xy) < 2:
-                continue
-            ri, ci = rivernet._nearest_idx(plan, np.asarray(s.xy))
-            cells = _line_cells(ri, ci)
+        for cells in paths:
             prev = np.inf
             for r, c in cells:
                 if lake[r, c]:
@@ -1008,8 +1018,8 @@ def guide_river_lines(leaf: np.ndarray, plan, segments: list,
                     continue
                 r0, r1 = max(r - 1, 0), min(r + 2, SY)
                 c0, c1 = max(c - 1, 0), min(c + 2, SX)
-                nb = leaf[r0:r1, c0:c1][land[r0:r1, c0:c1]]
-                low = float(nb.min()) - 0.01 if nb.size else np.inf
+                nb = leaf[r0:r1, c0:c1][beside[r0:r1, c0:c1]]
+                low = float(nb.min()) - margin_m if nb.size else np.inf
                 p = min(float(leaf[r, c]), low, prev)
                 if p < leaf[r, c]:
                     leaf[r, c] = p
