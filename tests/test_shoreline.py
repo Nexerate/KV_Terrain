@@ -122,7 +122,7 @@ def test_only_samples_that_would_let_the_lake_drain_are_sealed():
     # A ditch below the level leading away from the west shore.
     bed[C, :C - 15] = LEVEL - 1.0
     before = bed.copy()
-    n = shoreline.seal_shores(bed, wg, surf)
+    n = shoreline.seal_shores(bed, wg, surf, spacing_m=5.0)
     sealed = bed != before
     assert n == int(sealed.sum()) and n > 0
     assert (bed[sealed] == LEVEL).all()
@@ -133,3 +133,56 @@ def test_only_samples_that_would_let_the_lake_drain_are_sealed():
     assert (sealed <= (lake & binary_dilation(ditch, structure=np.ones((3, 3), bool)))).all()
     ring = lake & binary_dilation(~lake, structure=np.ones((3, 3), bool))
     assert (bed[ring & ~sealed] < LEVEL).all()
+
+
+def _sealing_world():
+    wg, ground, outline = _world()
+    ground = np.where(outline, ground, np.maximum(ground, LEVEL + 0.2)).astype(np.float32)
+    shoreline.split_shores(wg, ground)
+    surf = wg.lake_surface_moh()
+    bed = np.where(wg.type == water.TYPE_LAKE, LEVEL - 2.0, ground).astype(np.float32)
+    return wg, surf, bed
+
+
+def test_a_pool_that_can_only_spill_through_the_lake_is_not_sealed_off():
+    # Low ground behind the west shore, enclosed by land above the level: water
+    # there stands at the lake's level, so a rim between them would be a second
+    # shore.
+    wg, surf, bed = _sealing_world()
+    lake = wg.type == water.TYPE_LAKE
+    cols = np.flatnonzero(lake[C])
+    pool = np.zeros_like(lake)
+    pool[C - 2:C + 3, cols[0] - 6:cols[0]] = True
+    bed[pool] = LEVEL - 1.0
+    before = bed.copy()
+    assert shoreline.seal_shores(bed, wg, surf, spacing_m=5.0) == 0
+    assert np.array_equal(bed, before)
+
+
+def test_low_ground_reaching_a_lower_lake_is_sealed_against():
+    wg, surf, bed = _sealing_world()
+    lake = wg.type == water.TYPE_LAKE
+    cols = np.flatnonzero(lake[C])
+    bed[C, 2:cols[0]] = LEVEL - 1.0                    # a channel west to...
+    wg.type[C - 1:C + 2, 0:3] = water.TYPE_LAKE        # ...a lake 2 m lower
+    wg.lake_id[C - 1:C + 2, 0:3] = 2
+    wg.lake_table[2] = {"hoyde_moh": LEVEL - 2.0}
+    surf = wg.lake_surface_moh()
+    bed[C - 1:C + 2, 0:3] = LEVEL - 4.0
+    n = shoreline.seal_shores(bed, wg, surf, spacing_m=5.0, edge_is_shore=False)
+    assert n > 0 and bed[C, cols[0]] == LEVEL
+    assert (bed[C - 1:C + 2, 0:3] == LEVEL - 4.0).all()
+
+
+def test_low_ground_reaching_a_higher_lake_is_not_sealed_against():
+    wg, surf, bed = _sealing_world()
+    lake = wg.type == water.TYPE_LAKE
+    cols = np.flatnonzero(lake[C])
+    bed[C, 2:cols[0]] = LEVEL - 1.0
+    wg.type[C - 1:C + 2, 0:3] = water.TYPE_LAKE
+    wg.lake_id[C - 1:C + 2, 0:3] = 2
+    wg.lake_table[2] = {"hoyde_moh": LEVEL + 2.0}
+    surf = wg.lake_surface_moh()
+    bed[C - 1:C + 2, 0:3] = LEVEL - 4.0
+    shoreline.seal_shores(bed, wg, surf, spacing_m=5.0, edge_is_shore=False)
+    assert bed[C, cols[0]] < LEVEL

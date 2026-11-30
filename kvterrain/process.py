@@ -555,7 +555,8 @@ def run_process(
             # The lake's own ring no longer sits on the waterline; hold it there
             # only where the lake would otherwise drain (see shoreline).
             shores.report["sealed_samples"] = shoreline.seal_shores(
-                leaf, water_leaf, lake_surf, edge_is_shore=lake_edge_is_shore)
+                leaf, water_leaf, lake_surf, spacing_m=plan.spacing_m,
+                edge_is_shore=lake_edge_is_shore)
             lake_bed_report["shoreline"] = shores.report
 
             # 3b. Carry each river's channel on into its lake: the bed just built
@@ -676,7 +677,8 @@ def run_process(
         # The river mouths opened inlet throats in the shore ring, checked
         # only against a carved world; on base ground the ring closes again.
         base_report["shore_samples_resealed"] = shoreline.seal_shores(
-            leaf, water_leaf, lake_surf, edge_is_shore=lake_edge_is_shore)
+            leaf, water_leaf, lake_surf, spacing_m=plan.spacing_m,
+            edge_is_shore=lake_edge_is_shore)
         area_depth, base_report["area_rivers"] = _area_depths(
             leaf, area_idx, area_carved)
         del area_carved

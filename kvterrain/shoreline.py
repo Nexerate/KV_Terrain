@@ -38,11 +38,13 @@ interior, within `plane_tol_m`):
     `edge_drop_m` under the water, so there is no line of zero depth.
 
 The ring on the waterline did one job that still has to be done: it held each lake
-at its level in the depression hierarchy. A lake sample that touches anything lower
-than the level that is not the lake itself — ground outside the outline below the
-level, a river, another lake — or the map edge, would let the lake drain there. Only
-those samples are SEALED on the waterline now (`seal_shores`, after the bed is
-built); the river mouths then open their own throats (`rivermouth`). Everywhere else
+at its level in the depression hierarchy. A lake sample that touches ground below
+the level from which water can get away below the level — to a lower lake, the map
+edge, or out of reach of `SEAL_WINDOW_M` — would let the lake drain there. Only
+those samples are SEALED on the waterline (`seal_shores`, after the bed is built);
+the river mouths then open their own throats (`rivermouth`). Low ground that can
+only spill back through the lake is left open: sealed, it stood behind a dry rim
+of zero depth as a pool at the lake's own level, a second shore. Everywhere else
 the lake is held by the scanned land around it, which stands above the level.
 """
 
@@ -56,6 +58,9 @@ from scipy.ndimage import (binary_dilation, binary_erosion, distance_transform_e
                            find_objects, label, maximum_filter, minimum_filter)
 
 K8 = np.ones((3, 3), bool)
+# Low ground beside a lake that stays below its level this far out is taken to
+# drain away, and the lake is sealed against it.
+SEAL_WINDOW_M = 500.0
 
 
 @dataclass
@@ -286,14 +291,16 @@ def split_shores(wg, ground: np.ndarray, *, spacing_m: float = 5.0,
     return Shores(plane=plane, anchor=anchor, report=rep)
 
 
-def seal_shores(bed: np.ndarray, wg, lake_surface: np.ndarray, *,
+def seal_shores(bed: np.ndarray, wg, lake_surface: np.ndarray, *, spacing_m: float,
                 edge_is_shore: bool = True) -> int:
     """
-    Hold on the waterline every lake sample that touches (8-connected) something
-    lower than its lake's level that is not its own lake — ground below the level,
-    a river, another lake — or the map edge; otherwise the lake would drain there.
-    Raises `bed` IN PLACE to the level at those samples (never lowers) and returns
-    how many were sealed.
+    Hold on the waterline every lake sample that touches (8-connected) ground below
+    its lake's level from which water escapes below the level without crossing the
+    lake: through ground below the level it reaches a lake standing lower, the map
+    edge (when `edge_is_shore`), or the edge of a window `SEAL_WINDOW_M` round the
+    lake. Another lake's samples count at its level, not its bed. Raises `bed` IN
+    PLACE to the level at those samples (never lowers) and returns how many were
+    sealed.
     """
     from . import water as kvwater
 
@@ -304,24 +311,56 @@ def seal_shores(bed: np.ndarray, wg, lake_surface: np.ndarray, *,
     ids = np.where(lake, wg.lake_id, 0).astype(np.int64)
     island = (wg.lake_island if wg.lake_island is not None
               else np.zeros((H, W), bool))
-    seal = np.zeros((H, W), bool)
-    pad_b = np.pad(bed, 1, mode="edge")
+    height = np.where(lake, np.maximum(bed, lake_surface), bed)
+    pad_h = np.pad(height, 1, mode="edge")
     pad_id = np.pad(ids, 1, constant_values=-1)       # the map edge: not the lake
     pad_isl = np.pad(island, 1, constant_values=False)
     pad_isl_id = np.pad(np.where(island, wg.lake_id, 0).astype(np.int64), 1)
-    for dr in (-1, 0, 1):
-        for dc in (-1, 0, 1):
-            if dr == 0 and dc == 0:
-                continue
-            nb = pad_b[1 + dr:1 + dr + H, 1 + dc:1 + dc + W]
-            nid = pad_id[1 + dr:1 + dr + H, 1 + dc:1 + dc + W]
-            nisl = pad_isl[1 + dr:1 + dr + H, 1 + dc:1 + dc + W]
-            nisl_id = pad_isl_id[1 + dr:1 + dr + H, 1 + dc:1 + dc + W]
-            other = (nid != ids) & ~(nisl & (nisl_id == ids))
-            low = nb < lake_surface
-            if edge_is_shore:
-                low |= nid == -1
-            seal |= lake & other & low
-    seal &= bed < lake_surface
+    shifts = [(dr, dc) for dr in (-1, 0, 1) for dc in (-1, 0, 1) if dr or dc]
+
+    def nb(a, dr, dc):
+        return a[1 + dr:1 + dr + H, 1 + dc:1 + dc + W]
+
+    # Lake samples beside lower ground that is not their own lake: those that
+    # might drain. Which of them do is decided per lake below.
+    at_edge = np.zeros((H, W), bool)
+    beside_low = np.zeros((H, W), bool)
+    for dr, dc in shifts:
+        nid = nb(pad_id, dr, dc)
+        other = (nid != ids) & ~(nb(pad_isl, dr, dc) & (nb(pad_isl_id, dr, dc) == ids))
+        beside_low |= lake & other & (nid != -1) & (nb(pad_h, dr, dc) < lake_surface)
+        at_edge |= lake & (nid == -1)
+    seal = at_edge if edge_is_shore else np.zeros((H, W), bool)
+    seal = seal & (bed < lake_surface)
+
+    pad = int(np.ceil(SEAL_WINDOW_M / spacing_m)) + 1
+    objs = find_objects(ids)
+    for lid in np.unique(ids[beside_low & ~seal]):
+        sl = objs[lid - 1]
+        r0, r1 = max(sl[0].start - pad, 0), min(sl[0].stop + pad, H)
+        c0, c1 = max(sl[1].start - pad, 0), min(sl[1].stop + pad, W)
+        win_ids = ids[r0:r1, c0:c1]
+        own = win_ids == lid
+        level = float(lake_surface[r0:r1, c0:c1][own].max())
+        h = height[r0:r1, c0:c1]
+        low = np.isfinite(h) & (h < level) & ~own
+        outlet = low & (win_ids > 0)                  # a lake standing lower
+        border = np.zeros_like(low)
+        border[0, :] = r0 > 0 or edge_is_shore
+        border[-1, :] = r1 < H or edge_is_shore
+        border[:, 0] |= c0 > 0 or edge_is_shore
+        border[:, -1] |= c1 < W or edge_is_shore
+        outlet |= low & border
+        lbl, n = label(low, structure=K8)
+        escapes = np.zeros(n + 1, bool)
+        escapes[lbl[outlet]] = True
+        escapes[0] = False
+        drains = np.pad(escapes[lbl], 1, constant_values=False)
+        h_r, h_c = r1 - r0, c1 - c0
+        held = np.zeros_like(own)
+        for dr, dc in shifts:
+            held |= drains[1 + dr:1 + dr + h_r, 1 + dc:1 + dc + h_c]
+        held &= own & beside_low[r0:r1, c0:c1] & (bed[r0:r1, c0:c1] < level)
+        seal[r0:r1, c0:c1] |= held
     bed[seal] = lake_surface[seal].astype(bed.dtype)
     return int(seal.sum())
