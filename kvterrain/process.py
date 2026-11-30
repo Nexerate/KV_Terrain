@@ -205,6 +205,8 @@ def run_process(
     catchment_report = None
     codes0 = None
     audit = None
+    trench_in_heights = True
+    base_report = None
     bed_report: dict = {"enabled": False}
     build_hier = False
     ocean_level_m = 0.0
@@ -303,6 +305,10 @@ def run_process(
         lake_edge_is_shore = bool(opts.pop("lake_edge_is_shore", True))
         lake_shore_8 = bool(opts.pop("lake_shore_8_connected", True))
         build_hier = bool(opts.pop("hierarchy", True))
+        # Off: heights.atlas and everything built on it (hierarchy, labels, flow,
+        # audit) use base ground, with each river trench filled back to the
+        # river's own water level. rivers.bin still describes the trench.
+        trench_in_heights = bool(opts.pop("river_trench_in_heights", True))
 
         # Rasterise-only keys. `include_main_rivers` is a FETCH decision and is
         # meaningless here (the hovedelv layer is either in the dataset or it
@@ -661,6 +667,9 @@ def run_process(
                 for o in range(1, 9)}
         else:
             depth_by_order_compat = None
+        if not trench_in_heights:
+            base_report = fill_river_trenches(
+                leaf, leaf_uncarved, leaf_bed_uncarved, river_surf, water_leaf.type)
         del leaf_uncarved, leaf_bed_uncarved, bed_target, river_surf_measured, shaped_profiles
 
         # 7. THE DEPRESSION HIERARCHY, on the heights exactly as they will be
@@ -792,6 +801,9 @@ def run_process(
         res.manifest["atlas"]["bytes_per_sample"][wsurf["atlas_file"]] = 2
         _note_atlas_file(res.manifest, wsurf["atlas_file"], wsurf["bytes"])
         wsurf["lake_count"] = lake_count
+        wsurf["river_trench_in_heights"] = trench_in_heights
+        if base_report is not None:
+            wsurf["base_ground"] = base_report
         wsurf["lake_levels"] = level_report
         wsurf["discharge"] = river_net.report.get("hydrology", {})
         wsurf["width_model"] = river_net.report.get("width_model", {})
@@ -915,6 +927,36 @@ def run_process(
     stages.done()
     res.stage_seconds = stages.seconds
     return res
+
+
+def fill_river_trenches(leaf: np.ndarray, uncarved: np.ndarray,
+                        river_carved: np.ndarray, river_surf: np.ndarray,
+                        water_type: np.ndarray) -> dict:
+    """
+    Base ground, in place on `leaf`: every sample the river carve lowered
+    (`river_carved` below `uncarved`) that is not lake goes back up to the river's
+    own water level, clamped between the carved bed and the scan. A carved sample
+    with no water level (a polyline burnt through a gappy mask) goes back to the
+    scan. Lake beds and river mouths are left as built.
+    """
+    from . import water
+
+    carved = (river_carved < uncarved - 1e-3) & (water_type != water.TYPE_LAKE)
+    level = np.asarray(river_surf)
+    has_level = carved & np.isfinite(level)
+    no_level = carved & ~has_level
+    before = leaf[carved].astype(np.float64)
+    leaf[has_level] = np.clip(level[has_level], leaf[has_level], uncarved[has_level])
+    leaf[no_level] = np.maximum(leaf[no_level], uncarved[no_level])
+    raised = leaf[carved].astype(np.float64) - before
+    return {
+        "carved_samples": int(carved.sum()),
+        "filled_to_level": int(has_level.sum()),
+        "filled_to_scan": int(no_level.sum()),
+        "fill_median_m": round(float(np.median(raised)), 3) if raised.size else 0.0,
+        "fill_p95_m": round(float(np.percentile(raised, 95)), 3) if raised.size else 0.0,
+        "fill_max_m": round(float(raised.max()), 3) if raised.size else 0.0,
+    }
 
 
 # --------------------------------------------------------------------------- #

@@ -95,6 +95,7 @@ def _water_opts(a) -> dict:
         "lake_edge_is_shore": a.lake_edge_is_shore,
         "lake_shore_8_connected": a.lake_shore_8_connected,
         "hierarchy": a.hierarchy,
+        "river_trench_in_heights": a.river_trench_in_heights,
     }
     if a.river_vertex_stride is not None:
         opts["river_vertex_stride_m"] = a.river_vertex_stride
@@ -902,6 +903,11 @@ def _add_process_args(p):
                         "lake's own flown water and the 10th percentile of its "
                         "shore ring before it is lowered to the flown water; "
                         "regulated reservoirs are never lowered by this (default: 1)")
+    p.add_argument("--river-trench-in-heights", action=argparse.BooleanOptionalAction,
+                   default=True, dest="river_trench_in_heights",
+                   help="carve river trenches into heights.atlas (default: on). Off "
+                        "writes base ground: each trench filled to its river's water "
+                        "level, and the hierarchy, labels and audit built on that.")
     p.add_argument("--downhill-river-bed", action=argparse.BooleanOptionalAction,
                    default=True, dest="downhill_river_bed",
                    help="shape each densified river profile below its dry banks, "

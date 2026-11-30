@@ -223,3 +223,30 @@ def test_repeated_nve_records_become_one_segment():
     assert first.feature_index == 4 and first.order == 3      # latest, then highest id
     assert np.array_equal(first.xy, np.asarray(a))             # at a's first position
     assert wf.rivers[1].feature_index == 1
+
+
+def test_base_ground_fills_trenches_and_compares(export_dir, tmp_path):
+    out = str(tmp_path / "base")
+    plan = core.plan_grid(8.30, 61.28, 8.36, 61.31, spacing_m=25.0, tile_cells=32)
+    exp_c = exports.load(export_dir)
+    hmin, hmax = exp_c.height_range
+    core.run_export(plan, out, fetcher=synthetic_height_fetcher, server_url="(demo)",
+                    include_water=True, height_min=hmin, height_max=hmax,
+                    water_opts={"fetcher": water.synthetic_water_features,
+                                "river_trench_in_heights": False})
+    exp_b = exports.load(out)
+    rep = exp_b.manifest["water_surface"]["base_ground"]
+    assert rep["carved_samples"] > 0
+    assert exports.check_hierarchy(exp_b)["ok"]
+    carved, base = exp_c.read_heights(0), exp_b.read_heights(0)
+    assert (base >= carved - 1e-3).all()
+    assert (base > carved + 0.05).any()
+
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "compare_ground", os.path.join(os.path.dirname(__file__), "..", "tools",
+                                       "compare_ground.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    res = mod.measure(out)
+    assert res["base_ground"] == rep
