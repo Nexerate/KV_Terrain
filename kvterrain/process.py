@@ -679,6 +679,8 @@ def run_process(
         area_depth, base_report["area_rivers"] = _area_depths(
             leaf, area_idx, area_carved)
         del area_carved
+        base_report["area_rivers"]["vertices_flattened"] = _flatten_area_vertices(
+            plan, river_net.segments, area_idx)
         del leaf_uncarved, leaf_bed_uncarved, bed_target, river_surf_measured, shaped_profiles
 
         # 7. THE DEPRESSION HIERARCHY, on the heights exactly as they will be
@@ -963,6 +965,26 @@ def _area_river_beds(plan, areas, leaf: np.ndarray,
                        fill=0, default_value=1, dtype="uint8")
     idx = np.flatnonzero((inside != 0) & (water_type == water.TYPE_RIVER))
     return idx, leaf.ravel()[idx].copy()
+
+
+def _flatten_area_vertices(plan, segments: list, area_idx: np.ndarray) -> int:
+    """An area river's bed is area_depth.atlas, so its vertices carry no trench for
+    the runtime's line stamp: bed = water level. Returns the vertices changed."""
+    from . import rivernet
+
+    if area_idx.size == 0:
+        return 0
+    changed = 0
+    for seg in segments:
+        if seg.xy.shape[0] == 0:
+            continue
+        r, c = rivernet._nearest_idx(plan, seg.xy)
+        flat = r * plan.samples_x + c
+        pos = np.minimum(np.searchsorted(area_idx, flat), area_idx.size - 1)
+        inside = (area_idx[pos] == flat) & np.isfinite(seg.level) & (seg.z < seg.level)
+        seg.z[inside] = seg.level[inside]
+        changed += int(inside.sum())
+    return changed
 
 
 def _area_depths(leaf: np.ndarray, idx: np.ndarray,

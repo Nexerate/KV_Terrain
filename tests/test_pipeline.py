@@ -267,3 +267,12 @@ def test_area_depth_marks_area_rivers_and_round_trips():
     code = watersurface.pack_area_depth_u16(depth, hmin, hmax)
     assert (code == 0).sum() == SY * SX - idx.size
     assert np.allclose((code.ravel()[idx] - 1) * (hmax - hmin) / 65535.0, 1.5)
+
+    from types import SimpleNamespace
+    r = np.array([12, 12, 40]); c = np.array([5, 20, 40])
+    xs, ys = t.c + c * t.a, t.f + r * t.e
+    seg = SimpleNamespace(xy=np.stack([xs, ys], axis=1),
+                          z=np.array([90.0, 90.0, 90.0], np.float32),
+                          level=np.array([95.0, 95.0, 95.0], np.float32))
+    assert process._flatten_area_vertices(plan, [seg], idx) == 1
+    assert seg.z.tolist() == [90.0, 95.0, 90.0]

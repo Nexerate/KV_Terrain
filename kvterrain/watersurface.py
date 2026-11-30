@@ -473,9 +473,10 @@ def export_area_depth_tiles(plan: core.GridPlan, depth_levels: list, out_dir: st
         "outside_code": 0,
         "units": "height-atlas codes: (height_max_m - height_min_m) / 65535 per code",
         "row_order": "north_to_south",
-        "runtime": "code == 0: not an area river, the line stamp applies. "
-                   "Otherwise depth = (code - 1) * code_step; the drawn bed is "
-                   "ground - depth * flow ratio, and the line stamp does not apply.",
+        "runtime": "subtract max(code - 1, 0) from the height tile's code as the tile "
+                   "loads. Measured ground like a lake bed: not scaled by flow, and it "
+                   "stays when the river drains. rivers.bin vertices inside an area "
+                   "carry bed = level, so the line stamp cuts nothing along them.",
         "coarse_levels": "the depth averaged over the area-river samples below "
                          "(the height pyramid's filter, NaN outside)",
     }

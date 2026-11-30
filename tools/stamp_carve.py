@@ -10,7 +10,8 @@ slope tan(30 deg) inside a half width of max(w/2, half a sample) + 0.707 samples
 and a sample the centreline crosses always takes the bed. Chords inside a lake
 span are skipped: a lake's bed is base ground. The cut fades out from full at
 0.5 m above the chord's water surface to none at 1 m, so banks and steps stand.
-Rivers N50 maps as areas take area_depth.atlas instead, and no stamp.
+Rivers N50 maps as areas take area_depth.atlas, subtracted before the stamp; their
+vertices carry bed = level, so the stamp cuts nothing along them.
 """
 
 from __future__ import annotations
@@ -157,17 +158,20 @@ def measure(carved_root: str, base_root: str) -> dict:
     # rivers.bin's y is metres north of the origin, the grid's south edge.
     top = (SY - 1) * spacing
     segs, widths = read_rivers(base_root)
+    # The runtime subtracts area depth as it loads a tile, and stamps the result.
+    area = base_exp.read_area_depth(0)
+    in_area = np.isfinite(area)
+    ground = np.where(in_area, base - area, base)
+    del area
     target, surf = stamp(base.shape, top, spacing, segs, widths)
-    above = base - surf
+    above = ground - surf
     del surf
     cover = np.clip((WALL_NONE_M - above) / (WALL_NONE_M - WALL_FULL_M), 0.0, 1.0)
     del above
-    cut = np.where(np.isfinite(target), cover * np.maximum(base - target, 0.0), 0.0)
+    cut = np.where(np.isfinite(target), cover * np.maximum(ground - target, 0.0), 0.0)
     del target, cover
-    area = base_exp.read_area_depth(0)
-    in_area = np.isfinite(area)
-    stamp_cut = np.where(in_area, area, cut)
-    del cut, area
+    stamp_cut = base - (ground - cut)
+    del cut, ground
     carved = carved_exp.read_heights(0)
     exporter_cut = np.maximum(base - carved, 0.0)
     del carved
