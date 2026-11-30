@@ -54,7 +54,7 @@ from typing import Callable, Optional
 
 import numpy as np
 
-from . import core
+from . import areabeds, core
 
 Progress = Callable[[float, str], None]
 
@@ -664,7 +664,8 @@ def run_process(
             depth_by_order_compat = None
         # Base ground: heights.atlas and everything built on it (hierarchy,
         # labels, flow, audit) carry no river trench. The runtime cuts a line
-        # river's trench from rivers.bin, and an area river's from area_depth.atlas.
+        # river's trench from rivers.bin, and an area river's from
+        # river_area_beds.bin, both scaled by the river's flow.
         area_idx, area_carved = _area_river_beds(plan, areas, leaf, water_leaf.type)
         base_report = fill_river_trenches(
             leaf, leaf_uncarved, leaf_bed_uncarved, river_surf, water_leaf.type)
@@ -681,6 +682,9 @@ def run_process(
         del area_carved
         base_report["area_rivers"]["vertices_flattened"] = _flatten_area_vertices(
             plan, river_net.segments, area_idx)
+        area_owner, area_reach = areabeds.assign_segments(
+            plan, river_net.segments, area_idx)
+        base_report["area_rivers"]["samples_without_segment"] = int((area_owner < 0).sum())
         del leaf_uncarved, leaf_bed_uncarved, bed_target, river_surf_measured, shaped_profiles
 
         # 7. THE DEPRESSION HIERARCHY, on the heights exactly as they will be
@@ -811,18 +815,6 @@ def run_process(
         res.manifest["atlas"]["surface_file"] = wsurf["atlas_file"]
         res.manifest["atlas"]["bytes_per_sample"][wsurf["atlas_file"]] = 2
         _note_atlas_file(res.manifest, wsurf["atlas_file"], wsurf["bytes"])
-        # NaN outside the area rivers, so each coarse level averages area samples only.
-        area_leaf = np.full(leaf.shape, np.nan, dtype=np.float32)
-        area_leaf.ravel()[area_idx] = area_depth
-        del area_idx, area_depth
-        ad = watersurface.export_area_depth_tiles(
-            plan, core.build_pyramid(area_leaf, plan.num_levels), out_dir,
-            res.height_min, res.height_max)
-        del area_leaf
-        res.manifest["atlas"]["area_depth_file"] = ad["atlas_file"]
-        res.manifest["atlas"]["bytes_per_sample"][ad["atlas_file"]] = 2
-        _note_atlas_file(res.manifest, ad["atlas_file"], ad["bytes"])
-        res.manifest["area_depth"] = ad
         wsurf["lake_count"] = lake_count
         if base_report is not None:
             wsurf["base_ground"] = base_report
@@ -916,6 +908,10 @@ def run_process(
 
         res.manifest["water_vector"] = rivernet.export_river_network(
             river_net, plan, out_dir, emit_geojson=emit_geojson)
+        res.manifest["water_vector"]["river_area_beds"] = areabeds.write_area_beds_bin(
+            plan, area_idx, area_depth, area_owner, area_reach,
+            os.path.join(out_dir, areabeds.AREA_BEDS_FILE))
+        del area_idx, area_depth, area_owner
 
         res.manifest["generator"] = rivernet.generator_metadata(plan, {
             "source_kind": source_kind,
@@ -968,20 +964,12 @@ def _area_river_beds(plan, areas, leaf: np.ndarray,
 
 
 def _flatten_area_vertices(plan, segments: list, area_idx: np.ndarray) -> int:
-    """An area river's bed is area_depth.atlas, so its vertices carry no trench for
-    the runtime's line stamp: bed = water level. Returns the vertices changed."""
-    from . import rivernet
-
-    if area_idx.size == 0:
-        return 0
+    """An area river's bed is river_area_beds.bin, so its vertices carry no trench
+    for the runtime's line stamp: bed = water level. Returns the vertices changed."""
     changed = 0
     for seg in segments:
-        if seg.xy.shape[0] == 0:
-            continue
-        r, c = rivernet._nearest_idx(plan, seg.xy)
-        flat = r * plan.samples_x + c
-        pos = np.minimum(np.searchsorted(area_idx, flat), area_idx.size - 1)
-        inside = (area_idx[pos] == flat) & np.isfinite(seg.level) & (seg.z < seg.level)
+        inside = (areabeds.area_vertex_mask(plan, seg, area_idx)
+                  & np.isfinite(seg.level) & (seg.z < seg.level))
         seg.z[inside] = seg.level[inside]
         changed += int(inside.sum())
     return changed

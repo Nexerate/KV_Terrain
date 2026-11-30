@@ -27,7 +27,7 @@ def test_new_products_and_manifest(export_dir):
     assert atlas["flowdir_file"] == "flowdir.atlas"
     assert atlas["bytes_per_sample"] == {"heights.atlas": 2, "surface.atlas": 2,
                                          "water_id.atlas": 2, "labels.atlas": 4,
-                                         "flowdir.atlas": 1, "area_depth.atlas": 2}
+                                         "flowdir.atlas": 1}
     for f in ("hierarchy.bin", "hypsometry.bin", "catchments.bin", "labels.atlas",
               "flowdir.atlas", "water_audit.json", "lake_islands.bin"):
         assert os.path.exists(os.path.join(export_dir, f))
@@ -225,7 +225,7 @@ def test_repeated_nve_records_become_one_segment():
     assert wf.rivers[1].feature_index == 1
 
 
-def test_heights_are_base_ground_with_an_area_depth_atlas(export_dir):
+def test_heights_are_base_ground_with_area_beds_beside_the_rivers(export_dir):
     exp = exports.load(export_dir)
     rep = exp.manifest["water_surface"]["base_ground"]
     assert rep["carved_samples"] > 0
@@ -233,8 +233,8 @@ def test_heights_are_base_ground_with_an_area_depth_atlas(export_dir):
     assert exports.check_atlas(exp)["ok"]
     # The synthetic world has no N50 river areas: every sample is outside one.
     assert rep["area_rivers"]["samples"] == 0
-    for lvl in range(exp.num_levels):
-        assert not np.isfinite(exp.read_area_depth(lvl)).any()
+    depth, owner = exp.read_area_beds()
+    assert not np.isfinite(depth).any() and (owner < 0).all()
 
     import importlib.util
     spec = importlib.util.spec_from_file_location(
@@ -245,9 +245,10 @@ def test_heights_are_base_ground_with_an_area_depth_atlas(export_dir):
     assert mod.measure(export_dir)["base_ground"] == rep
 
 
-def test_area_depth_marks_area_rivers_and_round_trips():
+def test_area_beds_mark_area_rivers_and_round_trip(tmp_path):
     from shapely.geometry import box
-    from kvterrain import process, watersurface
+    from types import SimpleNamespace
+    from kvterrain import areabeds, process
     plan = core.plan_grid(8.30, 61.28, 8.36, 61.31, spacing_m=25.0, tile_cells=32)
     SY, SX = plan.samples_y, plan.samples_x
     leaf = np.full((SY, SX), 100.0, dtype=np.float32)
@@ -260,19 +261,30 @@ def test_area_depth_marks_area_rivers_and_round_trips():
     assert 0 < idx.size < SY * SX
     carved -= 1.5
     values, rep = process._area_depths(leaf, idx, carved)
-    depth = np.full(leaf.shape, np.nan, dtype=np.float32)
-    depth.ravel()[idx] = values
     assert rep["samples"] == idx.size and rep["depth_max_m"] == 1.5
-    hmin, hmax = 0.0, 655.35
-    code = watersurface.pack_area_depth_u16(depth, hmin, hmax)
-    assert (code == 0).sum() == SY * SX - idx.size
-    assert np.allclose((code.ravel()[idx] - 1) * (hmax - hmin) / 65535.0, 1.5)
 
-    from types import SimpleNamespace
-    r = np.array([12, 12, 40]); c = np.array([5, 20, 40])
-    xs, ys = t.c + c * t.a, t.f + r * t.e
-    seg = SimpleNamespace(xy=np.stack([xs, ys], axis=1),
-                          z=np.array([90.0, 90.0, 90.0], np.float32),
-                          level=np.array([95.0, 95.0, 95.0], np.float32))
-    assert process._flatten_area_vertices(plan, [seg], idx) == 1
-    assert seg.z.tolist() == [90.0, 95.0, 90.0]
+    def seg(seg_id, rows, cols):
+        r, c = np.asarray(rows), np.asarray(cols)
+        n = r.size
+        return SimpleNamespace(seg_id=seg_id, xy=np.stack([t.c + c * t.a, t.f + r * t.e], axis=1),
+                               z=np.full(n, 90.0, np.float32), level=np.full(n, 95.0, np.float32))
+
+    # Segment 3 enters the area at its west end, segment 7 runs through its east end,
+    # and segment 9 never reaches it.
+    segs = [seg(3, [12, 12, 15], [5, 12, 14]), seg(7, [15, 15], [26, 29]), seg(9, [40], [40])]
+    assert process._flatten_area_vertices(plan, segs, idx) == 4
+    assert segs[0].z.tolist() == [90.0, 95.0, 95.0] and segs[2].z.tolist() == [90.0]
+
+    owner, reach = areabeds.assign_segments(plan, segs, idx)
+    assert set(owner.tolist()) == {3, 7} and reach > 0
+    r, c = np.divmod(idx, SX)
+    assert (owner[c <= 18] == 3).all() and (owner[c >= 24] == 7).all()
+
+    path = str(tmp_path / areabeds.AREA_BEDS_FILE)
+    info = areabeds.write_area_beds_bin(plan, idx, values, owner, reach, path)
+    assert info["samples"] == idx.size and info["depth_step_m"] == areabeds.MIN_DEPTH_STEP_M
+    depth, back = areabeds.read_area_beds(path, SY, SX)
+    assert np.isfinite(depth).sum() == idx.size
+    assert np.allclose(depth.ravel()[idx], 1.5)
+    assert (back.ravel()[idx] == owner).all()
+    assert (back < 0).sum() == SY * SX - idx.size

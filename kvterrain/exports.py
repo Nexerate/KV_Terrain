@@ -39,10 +39,10 @@ DEFAULT_ROOT = os.path.join(PROJECT_ROOT, "exports")
 MANIFEST_NAME = "manifest.json"
 
 # The atlases, in the order a reader most wants them.
-ATLAS_KINDS = ("height", "surface", "water_id", "labels", "flowdir", "area_depth")
+ATLAS_KINDS = ("height", "surface", "water_id", "labels", "flowdir")
 _ATLAS_KEYS = {"height": "height_file", "surface": "surface_file",
                "water_id": "water_id_file", "labels": "labels_file",
-               "flowdir": "flowdir_file", "area_depth": "area_depth_file"}
+               "flowdir": "flowdir_file"}
 _DTYPE_BY_BYTES = {1: "u1", 2: "<u2", 4: "<u4"}
 
 
@@ -262,13 +262,15 @@ class Export:
         return watersurface.unpack_surface_u16(
             self.read_level_u16("surface", level), hmin, hmax)
 
-    def read_area_depth(self, level: int) -> np.ndarray:
-        """Metres an area river's bed lies below the height atlas, NaN where no
-        river N50 maps as an area runs."""
-        hmin, hmax = self.height_range
-        code = self.read_level_u16("area_depth", level).astype(np.float32)
-        step = (hmax - hmin) / 65535.0
-        return np.where(code > 0, (code - 1.0) * step, np.nan).astype(np.float32)
+    def read_area_beds(self) -> tuple[np.ndarray, np.ndarray]:
+        """Leaf arrays of how far an area river's bed lies below the height atlas
+        (NaN outside the area rivers) and the seg_id that owns each sample."""
+        from . import areabeds
+        info = self.manifest.get("water_vector", {}).get("river_area_beds")
+        if not info:
+            raise KeyError("no water_vector.river_area_beds in the manifest")
+        return areabeds.read_area_beds(os.path.join(self.root, info["file"]),
+                                       *self.level_shape(0))
 
     def read_water_id(self, level: int) -> tuple[np.ndarray, np.ndarray]:
         """(class, lake_id). class: 0 dry, 1 lake, 2 river, 3 ocean."""
