@@ -746,9 +746,10 @@ and leaves the water surface where the ground is:
   there inward, sized only so the renderer reads the water as opaque.
 - **Rivers** are not cut by the export. heights.atlas is base ground: on the
   river mask (each centreline buffered to its width, all samples touched, plus
-  the N50 river areas) the ground is min(level, scan), except where the scan
-  stands more than twice `--river-bank-tolerance` above the channel's measured
-  water (a bank or a cliff face the mask laps onto), which keeps its height. The
+  the N50 river areas) the ground is the river's level, lowered or lifted to it,
+  so base ground holds no channel shape, except where the scan stands more than
+  twice `--river-bank-tolerance` above the channel's measured water (a bank or a
+  cliff face the mask laps onto), which keeps its height. The
   runtime cuts the trench: a line river's to rivers.bin `z` = level − depth, an
   area river's by river_area_beds.bin, deepest along the middle and feathering
   out at the banks (`bathymetry.river_cross_section_depth`), as deep as the
@@ -1276,9 +1277,10 @@ and offsets, so the same placement logic applies.
   older raise-only raster tie-in remains as a guard, only in a river's own inlet
   or outlet band (a river that merely passes a lake keeps its level), while lake
   spans themselves carry the authored lake level. On base ground each centreline
-  sits one height code below its level (the banks at min(level, scan)), an
-  invisible groove that steers a steepest-descent walk along the river; the level
-  never rises downstream except on a barrier's climb.
+  sits one height code below its own level (the rest of the river mask at the
+  level), an invisible groove that steers a steepest-descent walk along the
+  river; a line never rises downstream except on a barrier's climb, and where two
+  meet or share a sample it takes the lower.
 - **Coarse rivers fade.** A ~5 m channel in a coarse cell has its bed averaged with
   its banks, so `surface − coarse_terrain` shrinks and distant thin rivers render
   faint even though the surface field keeps the cell marked as water. Carving the

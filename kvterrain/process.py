@@ -444,9 +444,9 @@ def run_process(
         # 2b. BASE GROUND ON THE RIVERS. Nothing is cut: the runtime cuts a line
         #     river's trench from rivers.bin and an area river's from
         #     river_area_beds.bin. On the river mask (each centreline buffered to
-        #     its width, plus the N50 river areas) the ground is the river's level
-        #     where the scan stands higher, so a river held below its scanned water
-        #     lies at its level. Ground the scan saw more than twice the bank
+        #     its width, plus the N50 river areas) the ground is the river's level,
+        #     lowered or lifted to it, so it holds no channel shape a dam could
+        #     leave behind. Ground the scan saw more than twice the bank
         #     tolerance above the channel's measured water (a bank or cliff the
         #     mask laps onto) keeps its height.
         #     The bank ceiling the profile reads is the ground as shipped, so a
@@ -472,7 +472,7 @@ def run_process(
                 del low_level
                 bed_report["bank_profile_passes"] = int(passes)
             leaf = leaf_uncarved.copy()
-            ground_report, river_ground_level = base_river_ground(
+            ground_report = base_river_ground(
                 leaf, plan, traced.segments, river_mask, river_surf,
                 river_surf_measured, water_leaf.type, shaped_profiles,
                 bank_tolerance_m=bank_tol_m)
@@ -661,9 +661,7 @@ def run_process(
         lo, hi = core.resolve_height_range(leaf, height_min, height_max)
         base_report["guide_lines"] = guide_river_lines(
             leaf, plan, river_net.segments, water_leaf.type, lake_surf,
-            margin_m=2.0 * (hi - lo) / 65535.0, floor=river_ground_level,
             groove_m=(hi - lo) / 65535.0)
-        del river_ground_level
         # The river mouths opened inlet throats in the shore ring; where the
         # ground as shipped would let a lake drain through one, it closes again.
         base_report["shore_samples_resealed"] = shoreline.seal_shores(
@@ -1072,17 +1070,17 @@ def base_river_ground(leaf: np.ndarray, plan, segments: list, mask: np.ndarray,
                       water_type: np.ndarray,
                       shaped_profiles: Optional[dict] = None, *,
                       bank_tolerance_m: float = bathymetry.DEFAULT_BANK_TOLERANCE_M
-                      ) -> tuple[dict, np.ndarray]:
+                      ) -> dict:
     """
-    Base ground on the river mask, in place on `leaf` (the scan): min(level, scan),
-    except where the scan stands more than twice `bank_tolerance_m` above the
-    channel's MEASURED level (`measured`, the level before downhill shaping). That
-    is a bank or a cliff face the mask laps onto, which the old carve's bank taper
-    never touched either, and it keeps its height. A mask sample off the level
-    raster takes the levels of its nearest open-channel vertex.
-
-    Returns the report and the level raster it used (NaN off the mask), the
-    floor nothing may later lower the river's ground below.
+    Base ground on the river mask, in place on `leaf` (the scan): the river's
+    level, whether the scan stands above it (lowered) or below it (a pool under the
+    river's water, lifted), so base ground holds no channel shape at all and the
+    runtime's stamp cuts the whole bed profile. Except where the scan stands more
+    than twice `bank_tolerance_m` above the channel's MEASURED level (`measured`,
+    the level before downhill shaping): a bank or a cliff face the mask laps
+    onto, which the old carve's bank taper never touched either, keeps its
+    height. A mask sample off the level raster takes the levels of its nearest
+    open-channel vertex.
     """
     from scipy.spatial import cKDTree
 
@@ -1109,21 +1107,27 @@ def base_river_ground(leaf: np.ndarray, plan, segments: list, mask: np.ndarray,
             ms[rr[hit], cc[hit]] = vm[k[hit]]
             from_vertex = int(hit.sum())
     scan = leaf
-    lower = (mask & np.isfinite(lv) & (lv < scan)
-             & ~(scan > ms + 2.0 * float(bank_tolerance_m)))
-    kept = mask & np.isfinite(lv) & (lv < scan) & ~lower
+    kept = mask & np.isfinite(lv) & (scan > ms + 2.0 * float(bank_tolerance_m))
+    lower = mask & np.isfinite(lv) & (lv < scan) & ~kept
+    lift = mask & np.isfinite(lv) & (lv > scan)
     drop = (scan[lower] - lv[lower]).astype(np.float64)
+    rise = (lv[lift] - scan[lift]).astype(np.float64)
     leaf[lower] = lv[lower]
-    del ms
+    leaf[lift] = lv[lift]
+    del ms, lv
     return {
         "mask_samples": int(mask.sum()),
         "levels_from_nearest_vertex": from_vertex,
         "lowered_to_level": int(lower.sum()),
+        "lifted_to_level": int(lift.sum()),
         "kept_as_bank": int(kept.sum()),
         "lowered_median_m": round(float(np.median(drop)), 3) if drop.size else 0.0,
         "lowered_p95_m": round(float(np.percentile(drop, 95)), 3) if drop.size else 0.0,
         "lowered_max_m": round(float(drop.max()), 3) if drop.size else 0.0,
-    }, lv
+        "lifted_median_m": round(float(np.median(rise)), 3) if rise.size else 0.0,
+        "lifted_p95_m": round(float(np.percentile(rise, 95)), 3) if rise.size else 0.0,
+        "lifted_max_m": round(float(rise.max()), 3) if rise.size else 0.0,
+    }
 
 
 def _vertex_beds(plan, segments: list, shaped_profiles: Optional[dict],
@@ -1210,113 +1214,87 @@ def _line_cells(r: np.ndarray, c: np.ndarray, with_vertex: bool = False):
 
 
 def guide_river_lines(leaf: np.ndarray, plan, segments: list,
-                      water_type: np.ndarray, lake_surf: np.ndarray,
-                      margin_m: float, passes: int = 2,
-                      floor: Optional[np.ndarray] = None,
-                      groove_m: float = 0.0) -> dict:
+                      water_type: np.ndarray, lake_surf: np.ndarray, *,
+                      groove_m: float) -> dict:
     """
     One sample wide along every open-channel centreline, in place on `leaf`: the
-    ground never rises going downstream and stays `margin_m` below every sample
-    beside it that is neither lake nor another guide sample, so a
-    steepest-descent walk on base ground follows the river. The margin must
-    outlast packing (two height codes), or the line and its banks pack to one
-    flat. Only lowers, and never inside a lake. Two passes, so a tributary
-    lowered at a confluence is seen by the reach below it. A line sample beside a
-    lake never goes below that lake's level, so the line cannot drain the lake.
+    river's own level less `groove_m` (one heights.atlas code step). Base ground
+    on the river mask stands at the level, so that groove is invisible and holds
+    no channel shape a dam could leave behind, but it breaks the tie with the
+    banks so a steepest-descent walk on base ground takes the line.
 
-    `floor` (the river's level on the river mask, NaN elsewhere) less `groove_m`
-    (one heights.atlas code step) is the lowest a line sample may go: base ground
-    on a river is min(level, scan), so the line lowers ground only to one code
-    below the level. That groove is invisible but breaks the tie with the banks
-    beside it, which stay at min(level, scan), so a steepest-descent walk takes
-    the line; it is no trench a dam could leave behind. The line descends only as
-    far as the level does; the report counts the paths where the level rises.
+    Each line sample takes the level of the path it belongs to (its segment's
+    vertex level, as a running minimum downstream, so its own line never rises)
+    or, where paths meet or share a sample, the lowest of them. A barrier's climb (`riverbed._find_barriers`: a
+    ridge the mapped line crosses and the profile does not cut through) rises on
+    purpose and is followed as it is. Never inside a lake, and a line sample
+    beside a lake never goes below that lake's level, so the line cannot drain it.
     """
     from scipy.ndimage import maximum_filter
 
     from . import rivernet, water
 
-    SY, SX = leaf.shape
     lake = water_type == water.TYPE_LAKE
-    paths = []
-    climbs = []
-    line = np.zeros(leaf.shape, dtype=bool)
+    path_level = np.full(leaf.shape, np.inf, dtype=np.float64)
+    runs = []
+    n_paths = climb_samples = held = 0
+    held_max = 0.0
     for s in segments:
-        if s.xy is None or len(s.xy) < 2:
+        if s.xy is None or len(s.xy) < 2 or s.level is None:
             continue
+        n_paths += 1
         ri, ci = rivernet._nearest_idx(plan, np.asarray(s.xy))
         cells, vtx = _line_cells(ri, ci, with_vertex=True)
-        # A barrier's climb (riverbed._find_barriers: a ridge the mapped line
-        # crosses, which the profile does not cut through) rises on purpose, from
-        # its first vertex up to its crest.
         on_climb = np.zeros(len(s.xy), dtype=bool)
         for first, crest in (getattr(s, "barriers", None) or []):
             on_climb[first:crest + 1] = True
-        paths.append(cells)
-        climbs.append(on_climb[vtx])
-        line[cells[:, 0], cells[:, 1]] = True
-    beside = ~lake & ~line
+        lv = np.asarray(s.level, dtype=np.float64)[vtx]
+        climb = on_climb[vtx]
+        # The path's own level, as a running minimum downstream (a vertex's
+        # level is non-increasing already; the cells between two vertices take
+        # the lower one's).
+        run = np.full(lv.shape, np.nan)
+        cur = np.inf
+        for k in range(lv.size):
+            r, c = cells[k]
+            if lake[r, c] or not np.isfinite(lv[k]):
+                cur = np.inf
+                continue
+            if climb[k]:
+                climb_samples += 1
+                cur = lv[k]
+            elif lv[k] < cur:
+                cur = lv[k]
+            elif lv[k] > cur + 1e-6:
+                held += 1
+                held_max = max(held_max, float(lv[k] - cur))
+            run[k] = cur
+        ok = np.isfinite(run)
+        np.minimum.at(path_level, (cells[ok, 0], cells[ok, 1]), run[ok])
+        runs.append((cells[ok], run[ok]))
+    on_line = np.isfinite(path_level)
+    # Where paths meet or share a sample the line takes the lowest of them. That
+    # is not carried on down the higher path: two rivers sharing a sample
+    # without joining would otherwise drag the higher one down for good.
+    shared_lower = sum(int((path_level[c[:, 0], c[:, 1]] < r - 1e-6).sum())
+                       for c, r in runs)
     hold = maximum_filter(np.where(np.isfinite(lake_surf), lake_surf, -np.inf)
                           .astype(np.float32), size=3)
-    fl = (np.full(leaf.shape, -np.inf, dtype=np.float32) if floor is None
-          else np.where(np.isfinite(floor), floor - float(groove_m),
-                        -np.inf).astype(np.float32))
-    # The level along each path, for the report: where it rises downstream the
-    # clamped line rises with it.
-    rising_paths = rising_samples = 0
-    climb_samples = 0
-    worst = 0.0
-    no_floor = 0
-    for cells, climb in zip(paths, climbs):
-        prev_f = np.inf
-        rose = False
-        for (r, c), on_climb in zip(cells, climb):
-            if lake[r, c]:
-                prev_f = np.inf
-                continue
-            f = float(fl[r, c])
-            if not np.isfinite(f):
-                no_floor += 1
-                continue
-            if on_climb:
-                climb_samples += 1
-                prev_f = f
-                continue
-            if f > prev_f + 1e-3:
-                rising_samples += 1
-                worst = max(worst, f - prev_f)
-                rose = True
-            prev_f = f
-        rising_paths += int(rose)
-    before = leaf.copy()
-    for _ in range(passes):
-        for cells in paths:
-            prev = np.inf
-            for r, c in cells:
-                if lake[r, c]:
-                    prev = np.inf
-                    continue
-                r0, r1 = max(r - 1, 0), min(r + 2, SY)
-                c0, c1 = max(c - 1, 0), min(c + 2, SX)
-                nb = leaf[r0:r1, c0:c1][beside[r0:r1, c0:c1]]
-                low = float(nb.min()) - margin_m if nb.size else np.inf
-                p = min(float(leaf[r, c]),
-                        max(min(low, prev), float(hold[r, c]), float(fl[r, c])))
-                if p < leaf[r, c]:
-                    leaf[r, c] = p
-                prev = p
-    cut = (before - leaf)[before > leaf].astype(np.float64)
+    target = np.maximum(path_level[on_line] - float(groove_m), hold[on_line])
+    before = leaf[on_line].astype(np.float64)
+    leaf[on_line] = target.astype(leaf.dtype)
+    moved = leaf[on_line].astype(np.float64) - before
     return {
-        "paths": len(paths),
-        "paths_where_level_rises": int(rising_paths),
-        "barrier_climb_samples_exempt": int(climb_samples),
-        "level_rising_samples": int(rising_samples),
-        "level_rise_max_m": round(float(worst), 3),
-        "path_samples_without_level": int(no_floor),
-        "lowered_samples": int(cut.size),
-        "lowered_median_m": round(float(np.median(cut)), 3) if cut.size else 0.0,
-        "lowered_p95_m": round(float(np.percentile(cut, 95)), 3) if cut.size else 0.0,
-        "lowered_max_m": round(float(cut.max()), 3) if cut.size else 0.0,
+        "paths": n_paths,
+        "line_samples": int(on_line.sum()),
+        "samples_taking_a_lower_meeting_path": int(shared_lower),
+        "samples_held_down_by_running_min": int(held),
+        "held_down_max_m": round(held_max, 3),
+        "barrier_climb_samples": int(climb_samples),
+        "lowered_samples": int((moved < -1e-6).sum()),
+        "raised_samples": int((moved > 1e-6).sum()),
+        "moved_median_abs_m": round(float(np.median(np.abs(moved))), 3) if moved.size else 0.0,
+        "moved_max_abs_m": round(float(np.abs(moved).max()), 3) if moved.size else 0.0,
     }
 
 

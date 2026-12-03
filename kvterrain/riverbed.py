@@ -55,7 +55,7 @@ guarded by the modelled half-width. The old raise-only lake tie-in remains as a
 raster guard after the vertex-level inlet grade.
 
 Nothing is cut. The export ships base ground: on the river mask the ground is
-min(level, scan) (`process.base_river_ground`), and the runtime cuts the trench
+its level (`process.base_river_ground`), and the runtime cuts the trench
 below the level. The profile's `bed` is the level less the channel's depth, which
 is what rivers.bin carries as `z`. `pixel_descent` measures the shipped ground on
 the vertices' own samples, which is the path the depression hierarchy sees.

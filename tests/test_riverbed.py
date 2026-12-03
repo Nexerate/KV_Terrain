@@ -390,34 +390,32 @@ def test_a_bank_the_river_mask_laps_onto_keeps_its_height():
     assert np.all(out[ROW, 2:10] == 99.0) and np.all(out[ROW, 14:33] == 99.0)
 
 
-def test_guide_lines_never_cut_below_the_river_level():
-    plan, ground, wg = world()
-    tn = traced([seg(0, range(2, 33))])
-    leaf = np.full_like(ground, 100.0)
-    floor = np.full_like(ground, np.nan)
-    floor[ROW, :] = 100.0 - 0.1 * np.arange(ground.shape[1])     # the level, falling
-    leaf[ROW - 1:ROW + 2, :] = floor[ROW, :]          # the channel and its banks at the level
-    lake_surf = np.full_like(ground, np.nan)
-    unclamped = leaf.copy()
-    process.guide_river_lines(unclamped, plan, tn.segments, wg.type, lake_surf,
-                              margin_m=0.05)
-    assert (unclamped[ROW, 2:33] < floor[ROW, 2:33] - 1e-6).any()
-    rep = process.guide_river_lines(leaf, plan, tn.segments, wg.type, lake_surf,
-                                    margin_m=0.05, floor=floor)
-    assert np.all(leaf[ROW, 2:33] >= floor[ROW, 2:33] - 1e-6)
-    assert rep["paths_where_level_rises"] == 0
-
-
 def test_guide_lines_groove_one_code_below_the_level():
     plan, ground, wg = world()
-    tn = traced([seg(0, range(2, 33))])
+    sg = seg(0, range(2, 33))
+    sg.level = (100.0 - 0.1 * np.arange(2, 33)).astype(np.float32)
     leaf = np.full_like(ground, 100.0)
-    floor = np.full_like(ground, np.nan)
-    floor[ROW - 1:ROW + 2, :] = 100.0 - 0.1 * np.arange(ground.shape[1])
-    leaf[ROW - 1:ROW + 2, :] = floor[ROW, :]          # base: min(level, scan)
+    level_row = np.full(ground.shape[1], np.nan, dtype=np.float32)
+    level_row[2:33] = sg.level
+    leaf[ROW - 1:ROW + 2, 2:33] = sg.level            # base: the level on the mask
     code = 0.015
-    process.guide_river_lines(leaf, plan, tn.segments, wg.type,
-                              np.full_like(ground, np.nan), margin_m=2 * code,
-                              floor=floor, groove_m=code)
-    assert np.allclose(leaf[ROW, 3:33], floor[ROW, 3:33] - code, atol=1e-5)
-    assert np.array_equal(leaf[ROW - 1], floor[ROW - 1])   # banks untouched
+    rep = process.guide_river_lines(leaf, plan, [sg], wg.type,
+                                    np.full_like(ground, np.nan), groove_m=code)
+    assert np.allclose(leaf[ROW, 2:33], sg.level - code, atol=1e-5)
+    assert np.allclose(leaf[ROW - 1, 2:33], sg.level)  # banks untouched
+    assert rep["samples_held_down_by_running_min"] == 0
+
+
+def test_a_guide_line_takes_a_lower_shared_sample_without_being_dragged_down():
+    plan, ground, wg = world()
+    trunk = seg(0, range(2, 33))
+    trunk.level = (100.0 - 0.1 * np.arange(31)).astype(np.float32)
+    other = seg(1, [12, 13], row=ROW)                 # shares two samples, lower
+    other.level = np.array([95.0, 95.0], dtype=np.float32)
+    leaf = np.full_like(ground, 100.0)
+    rep = process.guide_river_lines(leaf, plan, [trunk, other], wg.type,
+                                    np.full_like(ground, np.nan), groove_m=0.01)
+    line = leaf[ROW, 2:33]
+    assert np.allclose(line[10:12], 95.0 - 0.01)      # the meeting samples
+    assert np.allclose(line[12:], trunk.level[12:] - 0.01)   # then its own level
+    assert rep["samples_taking_a_lower_meeting_path"] == 2
