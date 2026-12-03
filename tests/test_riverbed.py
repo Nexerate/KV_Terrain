@@ -388,3 +388,21 @@ def test_a_bank_the_river_mask_laps_onto_keeps_its_height():
     out = apply_base(plan, terrain, wg, shaped, measured)
     assert np.allclose(out[ROW, 10:14], 104.5)
     assert np.all(out[ROW, 2:10] == 99.0) and np.all(out[ROW, 14:33] == 99.0)
+
+
+def test_guide_lines_never_cut_below_the_river_level():
+    plan, ground, wg = world()
+    tn = traced([seg(0, range(2, 33))])
+    leaf = np.full_like(ground, 100.0)
+    floor = np.full_like(ground, np.nan)
+    floor[ROW, :] = 100.0 - 0.1 * np.arange(ground.shape[1])     # the level, falling
+    leaf[ROW - 1:ROW + 2, :] = floor[ROW, :]          # the channel and its banks at the level
+    lake_surf = np.full_like(ground, np.nan)
+    unclamped = leaf.copy()
+    process.guide_river_lines(unclamped, plan, tn.segments, wg.type, lake_surf,
+                              margin_m=0.05)
+    assert (unclamped[ROW, 2:33] < floor[ROW, 2:33] - 1e-6).any()
+    rep = process.guide_river_lines(leaf, plan, tn.segments, wg.type, lake_surf,
+                                    margin_m=0.05, floor=floor)
+    assert np.all(leaf[ROW, 2:33] >= floor[ROW, 2:33] - 1e-6)
+    assert rep["paths_where_level_rises"] == 0

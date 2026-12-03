@@ -467,7 +467,7 @@ def run_process(
                 del low_level
                 bed_report["bank_profile_passes"] = int(passes)
             leaf = leaf_uncarved.copy()
-            ground_report = base_river_ground(
+            ground_report, river_ground_level = base_river_ground(
                 leaf, plan, traced.segments, river_mask, river_surf,
                 river_surf_measured, water_leaf.type, shaped_profiles,
                 bank_tolerance_m=bank_tol_m)
@@ -648,7 +648,8 @@ def run_process(
         lo, hi = core.resolve_height_range(leaf, height_min, height_max)
         base_report["guide_lines"] = guide_river_lines(
             leaf, plan, river_net.segments, water_leaf.type, lake_surf,
-            margin_m=2.0 * (hi - lo) / 65535.0)
+            margin_m=2.0 * (hi - lo) / 65535.0, floor=river_ground_level)
+        del river_ground_level
         # The river mouths opened inlet throats in the shore ring; where the
         # ground as shipped would let a lake drain through one, it closes again.
         base_report["shore_samples_resealed"] = shoreline.seal_shores(
@@ -1057,7 +1058,7 @@ def base_river_ground(leaf: np.ndarray, plan, segments: list, mask: np.ndarray,
                       water_type: np.ndarray,
                       shaped_profiles: Optional[dict] = None, *,
                       bank_tolerance_m: float = bathymetry.DEFAULT_BANK_TOLERANCE_M
-                      ) -> dict:
+                      ) -> tuple[dict, np.ndarray]:
     """
     Base ground on the river mask, in place on `leaf` (the scan): min(level, scan),
     except where the scan stands more than twice `bank_tolerance_m` above the
@@ -1065,6 +1066,9 @@ def base_river_ground(leaf: np.ndarray, plan, segments: list, mask: np.ndarray,
     is a bank or a cliff face the mask laps onto, which the old carve's bank taper
     never touched either, and it keeps its height. A mask sample off the level
     raster takes the levels of its nearest open-channel vertex.
+
+    Returns the report and the level raster it used (NaN off the mask), the
+    floor nothing may later lower the river's ground below.
     """
     from scipy.spatial import cKDTree
 
@@ -1096,6 +1100,7 @@ def base_river_ground(leaf: np.ndarray, plan, segments: list, mask: np.ndarray,
     kept = mask & np.isfinite(lv) & (lv < scan) & ~lower
     drop = (scan[lower] - lv[lower]).astype(np.float64)
     leaf[lower] = lv[lower]
+    del ms
     return {
         "mask_samples": int(mask.sum()),
         "levels_from_nearest_vertex": from_vertex,
@@ -1104,7 +1109,7 @@ def base_river_ground(leaf: np.ndarray, plan, segments: list, mask: np.ndarray,
         "lowered_median_m": round(float(np.median(drop)), 3) if drop.size else 0.0,
         "lowered_p95_m": round(float(np.percentile(drop, 95)), 3) if drop.size else 0.0,
         "lowered_max_m": round(float(drop.max()), 3) if drop.size else 0.0,
-    }
+    }, lv
 
 
 def _vertex_beds(plan, segments: list, shaped_profiles: Optional[dict],
@@ -1161,7 +1166,8 @@ def _line_cells(r: np.ndarray, c: np.ndarray) -> np.ndarray:
 
 def guide_river_lines(leaf: np.ndarray, plan, segments: list,
                       water_type: np.ndarray, lake_surf: np.ndarray,
-                      margin_m: float, passes: int = 2) -> dict:
+                      margin_m: float, passes: int = 2,
+                      floor: Optional[np.ndarray] = None) -> dict:
     """
     One sample wide along every open-channel centreline, in place on `leaf`: the
     ground never rises going downstream and stays `margin_m` below every sample
@@ -1171,6 +1177,12 @@ def guide_river_lines(leaf: np.ndarray, plan, segments: list,
     flat. Only lowers, and never inside a lake. Two passes, so a tributary
     lowered at a confluence is seen by the reach below it. A line sample beside a
     lake never goes below that lake's level, so the line cannot drain the lake.
+
+    `floor` (the river's level on the river mask, NaN elsewhere) is the lowest a
+    line sample may go: base ground on a river is min(level, scan), so the line
+    only lowers ground standing above the level, down to it, and cuts no trench a
+    dam could leave behind. The line then descends only as far as the level
+    does; the report counts the paths where the level itself rises.
     """
     from scipy.ndimage import maximum_filter
 
@@ -1190,6 +1202,30 @@ def guide_river_lines(leaf: np.ndarray, plan, segments: list,
     beside = ~lake & ~line
     hold = maximum_filter(np.where(np.isfinite(lake_surf), lake_surf, -np.inf)
                           .astype(np.float32), size=3)
+    fl = (np.full(leaf.shape, -np.inf, dtype=np.float32) if floor is None
+          else np.where(np.isfinite(floor), floor, -np.inf).astype(np.float32))
+    # The level along each path, for the report: where it rises downstream the
+    # clamped line rises with it.
+    rising_paths = rising_samples = 0
+    worst = 0.0
+    no_floor = 0
+    for cells in paths:
+        prev_f = np.inf
+        rose = False
+        for r, c in cells:
+            if lake[r, c]:
+                prev_f = np.inf
+                continue
+            f = float(fl[r, c])
+            if not np.isfinite(f):
+                no_floor += 1
+                continue
+            if f > prev_f + 1e-3:
+                rising_samples += 1
+                worst = max(worst, f - prev_f)
+                rose = True
+            prev_f = f
+        rising_paths += int(rose)
     before = leaf.copy()
     for _ in range(passes):
         for cells in paths:
@@ -1202,12 +1238,18 @@ def guide_river_lines(leaf: np.ndarray, plan, segments: list,
                 c0, c1 = max(c - 1, 0), min(c + 2, SX)
                 nb = leaf[r0:r1, c0:c1][beside[r0:r1, c0:c1]]
                 low = float(nb.min()) - margin_m if nb.size else np.inf
-                p = min(float(leaf[r, c]), max(min(low, prev), float(hold[r, c])))
+                p = min(float(leaf[r, c]),
+                        max(min(low, prev), float(hold[r, c]), float(fl[r, c])))
                 if p < leaf[r, c]:
                     leaf[r, c] = p
                 prev = p
     cut = (before - leaf)[before > leaf].astype(np.float64)
     return {
+        "paths": len(paths),
+        "paths_where_level_rises": int(rising_paths),
+        "level_rising_samples": int(rising_samples),
+        "level_rise_max_m": round(float(worst), 3),
+        "path_samples_without_level": int(no_floor),
         "lowered_samples": int(cut.size),
         "lowered_median_m": round(float(np.median(cut)), 3) if cut.size else 0.0,
         "lowered_p95_m": round(float(np.percentile(cut, 95)), 3) if cut.size else 0.0,
