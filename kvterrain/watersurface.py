@@ -308,13 +308,18 @@ def river_surface_moh(
     return out
 
 
-def lake_tie_in(wg: kvwater.WaterGrid, lake_surface: np.ndarray):
+def lake_tie_in(wg: kvwater.WaterGrid, lake_surface: np.ndarray,
+                mouth_band: Optional[np.ndarray] = None):
     """
     Which river pixels touch a lake, and that lake's surface there: the inputs to
     the raise-only tie-in described in `river_surface_moh`. Returned rather than
     applied so a caller that adjusts the river level in between (the downhill
     river bed) can re-apply the SAME raise afterwards without paying for the
     distance transform twice. None when there is nothing to tie.
+
+    `mouth_band` (lake id per sample in a river's own inlet or outlet band, 0
+    elsewhere) limits the tie to rivers entering or leaving THAT lake: a river
+    that only passes a lake keeps its own level.
     """
     from scipy.ndimage import binary_dilation
     is_lake = wg.type == TYPE_LAKE
@@ -325,6 +330,8 @@ def lake_tie_in(wg: kvwater.WaterGrid, lake_surface: np.ndarray):
     nearest_lake_surf = lake_surface[linds[0], linds[1]]
     touch = (wg.type == TYPE_RIVER) & binary_dilation(is_lake, iterations=1)
     good = touch & np.isfinite(nearest_lake_surf)
+    if mouth_band is not None:
+        good &= mouth_band == wg.lake_id[linds[0], linds[1]]
     return good, nearest_lake_surf[good].astype(np.float32)
 
 

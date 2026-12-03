@@ -406,3 +406,18 @@ def test_guide_lines_never_cut_below_the_river_level():
                                     margin_m=0.05, floor=floor)
     assert np.all(leaf[ROW, 2:33] >= floor[ROW, 2:33] - 1e-6)
     assert rep["paths_where_level_rises"] == 0
+
+
+def test_guide_lines_groove_one_code_below_the_level():
+    plan, ground, wg = world()
+    tn = traced([seg(0, range(2, 33))])
+    leaf = np.full_like(ground, 100.0)
+    floor = np.full_like(ground, np.nan)
+    floor[ROW - 1:ROW + 2, :] = 100.0 - 0.1 * np.arange(ground.shape[1])
+    leaf[ROW - 1:ROW + 2, :] = floor[ROW, :]          # base: min(level, scan)
+    code = 0.015
+    process.guide_river_lines(leaf, plan, tn.segments, wg.type,
+                              np.full_like(ground, np.nan), margin_m=2 * code,
+                              floor=floor, groove_m=code)
+    assert np.allclose(leaf[ROW, 3:33], floor[ROW, 3:33] - code, atol=1e-5)
+    assert np.array_equal(leaf[ROW - 1], floor[ROW - 1])   # banks untouched

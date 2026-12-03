@@ -427,7 +427,12 @@ def run_process(
             bank_tolerance_m=bank_tol_m,
             centrelines=([s.xy for s in traced.segments]
                          if snap_params.enabled or centres else None))
-        lake_tie = watersurface.lake_tie_in(water_leaf, lake_surf)
+        # The raise-only tie-in, and later the ground raise that keeps a lake's
+        # spill at its level, act only in a river's own inlet or outlet band: a
+        # river that merely passes a lake is not tied to it.
+        mouth_band = _mouth_band(plan, traced.segments, water_leaf)
+        lake_tie = watersurface.lake_tie_in(water_leaf, lake_surf,
+                                            mouth_band=mouth_band)
         # The level as it was before any downhill enforcement. The carve's bank
         # taper measures against THIS, so lowering a level cannot switch the
         # carve off under it.
@@ -560,7 +565,10 @@ def run_process(
                 for i in (rr * plan.samples_x + cc).tolist():
                     riffle_level[i] = max(riffle_level.get(i, -np.inf), lvl)
             # ...and so must the polylines' `level`, which is read from the shaped
-            # profiles rather than back from the raster.
+            # profiles rather than back from the raster. Only the outlet river's
+            # own run of vertices straight after its lake span: another river
+            # crossing a riffle sample is not leaving that lake, and raising it
+            # mid-reach would make its level rise downstream.
             if riffle_level and shaped_profiles:
                 for seg in traced.segments:
                     prof = shaped_profiles.get(seg.seg_id)
@@ -568,10 +576,13 @@ def run_process(
                         continue
                     ri, ci = rivernet._nearest_idx(plan, seg.xy)
                     flat = ri * plan.samples_x + ci
-                    for k in np.flatnonzero(np.isin(flat, list(riffle_level))):
-                        lv = riffle_level[int(flat[k])]
-                        if not np.isfinite(prof[2][k]) or prof[2][k] < lv:
-                            prof[2][k] = lv
+                    for _a, b, _lid in seg.lake_spans:
+                        k = b + 1
+                        while k < seg.n and int(flat[k]) in riffle_level:
+                            lv = riffle_level[int(flat[k])]
+                            if not np.isfinite(prof[2][k]) or prof[2][k] < lv:
+                                prof[2][k] = lv
+                            k += 1
 
         # 4. Unified water surface (lakes = authored level, rivers = the channel
         #    level from step 2), then its water-only pyramid.
@@ -597,7 +608,7 @@ def run_process(
         river_net = rivernet.build_river_network(
             plan, features, water_leaf, lake_ground,
             water_surface=water_surface,
-            shaped_profiles=shaped_profiles, drawn_ground=leaf,
+            shaped_profiles=shaped_profiles,
             vertex_stride_m=vertex_stride_m, depth_scale=depth_scale,
             traced=traced, progress=stages.within)
         river_net.report["hydrology"] = hydrology_report
@@ -644,11 +655,14 @@ def run_process(
         # river_area_beds.bin, both scaled by the river's flow.
         base_report = {"river_ground": ground_report,
                        "raised_beside_lakes": raise_rivers_beside_lakes(
-                           leaf, river_surf, water_leaf.type)}
+                           leaf, river_surf, water_leaf.type,
+                           mouth_band=mouth_band)}
+        del mouth_band
         lo, hi = core.resolve_height_range(leaf, height_min, height_max)
         base_report["guide_lines"] = guide_river_lines(
             leaf, plan, river_net.segments, water_leaf.type, lake_surf,
-            margin_m=2.0 * (hi - lo) / 65535.0, floor=river_ground_level)
+            margin_m=2.0 * (hi - lo) / 65535.0, floor=river_ground_level,
+            groove_m=(hi - lo) / 65535.0)
         del river_ground_level
         # The river mouths opened inlet throats in the shore ring; where the
         # ground as shipped would let a lake drain through one, it closes again.
@@ -1131,13 +1145,15 @@ def _vertex_beds(plan, segments: list, shaped_profiles: Optional[dict],
 
 
 def raise_rivers_beside_lakes(leaf: np.ndarray, river_surf: np.ndarray,
-                              water_type: np.ndarray) -> int:
+                              water_type: np.ndarray,
+                              mouth_band: Optional[np.ndarray] = None) -> int:
     """
     Beside a lake a river's ground is its surface, in place on `leaf`: an outlet
     riffle's crest and the samples a lake tie-in lifted the level over go up to
     it, so a lake's spill is its level. Only there: a wide river area's surface
     can stand metres above its scanned floor far from the centreline, and that is
-    not ground. Returns the samples raised.
+    not ground. With `mouth_band` (lake id per sample in a river's own inlet or
+    outlet band, 0 elsewhere), only inside that band. Returns the samples raised.
     """
     from scipy.ndimage import binary_dilation
 
@@ -1148,26 +1164,56 @@ def raise_rivers_beside_lakes(leaf: np.ndarray, river_surf: np.ndarray,
                                 structure=np.ones((3, 3), bool), iterations=2)
     river = ((water_type == water.TYPE_RIVER) & near_lake & np.isfinite(level)
              & (leaf < level))
+    if mouth_band is not None:
+        river &= mouth_band != 0
     leaf[river] = level[river]
     return int(river.sum())
 
 
-def _line_cells(r: np.ndarray, c: np.ndarray) -> np.ndarray:
-    """(row, col) of an 8-connected path through consecutive vertex samples."""
+def _mouth_band(plan, segments: list, wg) -> np.ndarray:
+    """Lake id per sample within a river's own inlet or outlet (the three open
+    vertices either side of each lake span, buffered to the river's half-width
+    plus two cells), 0 elsewhere."""
+    from scipy.ndimage import grey_dilation
+
+    sp = float(plan.spacing_m)
+    band = np.zeros(wg.type.shape, dtype=np.int32)
+    radius = 0
+    for s in segments:
+        if not s.lake_spans or s.xy is None:
+            continue
+        ri, ci = rivernet._nearest_idx(plan, s.xy)
+        half = _segment_half_widths(s, sp)
+        for a, b, lid in s.lake_spans:
+            for k in list(range(max(a - 3, 0), a)) + list(range(b + 1, min(b + 4, s.n))):
+                band[ri[k], ci[k]] = int(lid)
+                radius = max(radius, int(np.ceil(half[k] / sp)) + 2)
+    if radius and band.any():
+        band = grey_dilation(band, size=(2 * radius + 1, 2 * radius + 1))
+    return band
+
+
+def _line_cells(r: np.ndarray, c: np.ndarray, with_vertex: bool = False):
+    """(row, col) of an 8-connected path through consecutive vertex samples; with
+    `with_vertex`, also the vertex each cell leads up to."""
     out = [(int(r[0]), int(c[0]))]
+    vtx = [0]
     for i in range(1, r.size):
         r0, c0 = out[-1]
         r1, c1 = int(r[i]), int(c[i])
         n = max(abs(r1 - r0), abs(c1 - c0))
         for k in range(1, n + 1):
             out.append((r0 + round((r1 - r0) * k / n), c0 + round((c1 - c0) * k / n)))
-    return np.asarray(out, dtype=np.intp)
+            vtx.append(i)
+    cells = np.asarray(out, dtype=np.intp)
+    return (cells, np.asarray(vtx, dtype=np.intp)) if with_vertex else cells
 
 
 def guide_river_lines(leaf: np.ndarray, plan, segments: list,
                       water_type: np.ndarray, lake_surf: np.ndarray,
                       margin_m: float, passes: int = 2,
-                      floor: Optional[np.ndarray] = None) -> dict:
+                      floor: Optional[np.ndarray] = None,
+                      groove_m: float = 0.0) -> dict:
     """
     One sample wide along every open-channel centreline, in place on `leaf`: the
     ground never rises going downstream and stays `margin_m` below every sample
@@ -1178,11 +1224,13 @@ def guide_river_lines(leaf: np.ndarray, plan, segments: list,
     lowered at a confluence is seen by the reach below it. A line sample beside a
     lake never goes below that lake's level, so the line cannot drain the lake.
 
-    `floor` (the river's level on the river mask, NaN elsewhere) is the lowest a
-    line sample may go: base ground on a river is min(level, scan), so the line
-    only lowers ground standing above the level, down to it, and cuts no trench a
-    dam could leave behind. The line then descends only as far as the level
-    does; the report counts the paths where the level itself rises.
+    `floor` (the river's level on the river mask, NaN elsewhere) less `groove_m`
+    (one heights.atlas code step) is the lowest a line sample may go: base ground
+    on a river is min(level, scan), so the line lowers ground only to one code
+    below the level. That groove is invisible but breaks the tie with the banks
+    beside it, which stay at min(level, scan), so a steepest-descent walk takes
+    the line; it is no trench a dam could leave behind. The line descends only as
+    far as the level does; the report counts the paths where the level rises.
     """
     from scipy.ndimage import maximum_filter
 
@@ -1191,34 +1239,48 @@ def guide_river_lines(leaf: np.ndarray, plan, segments: list,
     SY, SX = leaf.shape
     lake = water_type == water.TYPE_LAKE
     paths = []
+    climbs = []
     line = np.zeros(leaf.shape, dtype=bool)
     for s in segments:
         if s.xy is None or len(s.xy) < 2:
             continue
         ri, ci = rivernet._nearest_idx(plan, np.asarray(s.xy))
-        cells = _line_cells(ri, ci)
+        cells, vtx = _line_cells(ri, ci, with_vertex=True)
+        # A barrier's climb (riverbed._find_barriers: a ridge the mapped line
+        # crosses, which the profile does not cut through) rises on purpose, from
+        # its first vertex up to its crest.
+        on_climb = np.zeros(len(s.xy), dtype=bool)
+        for first, crest in (getattr(s, "barriers", None) or []):
+            on_climb[first:crest + 1] = True
         paths.append(cells)
+        climbs.append(on_climb[vtx])
         line[cells[:, 0], cells[:, 1]] = True
     beside = ~lake & ~line
     hold = maximum_filter(np.where(np.isfinite(lake_surf), lake_surf, -np.inf)
                           .astype(np.float32), size=3)
     fl = (np.full(leaf.shape, -np.inf, dtype=np.float32) if floor is None
-          else np.where(np.isfinite(floor), floor, -np.inf).astype(np.float32))
+          else np.where(np.isfinite(floor), floor - float(groove_m),
+                        -np.inf).astype(np.float32))
     # The level along each path, for the report: where it rises downstream the
     # clamped line rises with it.
     rising_paths = rising_samples = 0
+    climb_samples = 0
     worst = 0.0
     no_floor = 0
-    for cells in paths:
+    for cells, climb in zip(paths, climbs):
         prev_f = np.inf
         rose = False
-        for r, c in cells:
+        for (r, c), on_climb in zip(cells, climb):
             if lake[r, c]:
                 prev_f = np.inf
                 continue
             f = float(fl[r, c])
             if not np.isfinite(f):
                 no_floor += 1
+                continue
+            if on_climb:
+                climb_samples += 1
+                prev_f = f
                 continue
             if f > prev_f + 1e-3:
                 rising_samples += 1
@@ -1247,6 +1309,7 @@ def guide_river_lines(leaf: np.ndarray, plan, segments: list,
     return {
         "paths": len(paths),
         "paths_where_level_rises": int(rising_paths),
+        "barrier_climb_samples_exempt": int(climb_samples),
         "level_rising_samples": int(rising_samples),
         "level_rise_max_m": round(float(worst), 3),
         "path_samples_without_level": int(no_floor),

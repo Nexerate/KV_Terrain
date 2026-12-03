@@ -1209,8 +1209,7 @@ and offsets, so the same placement logic applies.
   lake spans, links) and sampling as two passes, junctions, validation,
   `rivers.bin` / `lakes.json` / `junctions.json`.
 - `kvterrain/riverbed.py` — bank ceilings, symmetric profile smoothing,
-  confluence/lake tie-ins, raster spread and the downhill burn along each
-  polyline's sample path.
+  confluence/lake tie-ins and the raster spread.
 - `kvterrain/hierarchy.py` — the depression hierarchy (Numba Priority-Flood),
   the label pyramid, `hierarchy.bin` and `labels.atlas`.
 - `kvterrain/wateraudit.py` — lakes matched to nodes, river walks, unexplained
@@ -1274,8 +1273,12 @@ and offsets, so the same placement logic applies.
   or above lake level. That backwater propagates across segment links and may
   stand above an ordinary bank sample: the lake is authoritative at its mouth,
   and the existing lower river bed simply makes the flooded mouth deeper. The
-  older raise-only raster tie-in remains as a guard, while lake spans themselves
-  carry the authored lake level.
+  older raise-only raster tie-in remains as a guard, only in a river's own inlet
+  or outlet band (a river that merely passes a lake keeps its level), while lake
+  spans themselves carry the authored lake level. On base ground each centreline
+  sits one height code below its level (the banks at min(level, scan)), an
+  invisible groove that steers a steepest-descent walk along the river; the level
+  never rises downstream except on a barrier's climb.
 - **Coarse rivers fade.** A ~5 m channel in a coarse cell has its bed averaged with
   its banks, so `surface − coarse_terrain` shrinks and distant thin rivers render
   faint even though the surface field keeps the cell marked as water. Carving the
