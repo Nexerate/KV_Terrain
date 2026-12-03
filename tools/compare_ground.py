@@ -58,11 +58,15 @@ def measure(root: str) -> dict:
     res["lakes_more_than_5cm_above_spill"] = int((above > 0.05).sum())
 
     has = (nodes["flags"] & H.FLAG_HAS_SPILL) != 0
-    head = nodes["outflow_head_m"].astype(np.float64)[has]
+    # Outflow heads exist only in exports written before they were removed.
+    if "outflow_head_m" in nodes.dtype.names:
+        head = nodes["outflow_head_m"].astype(np.float64)[has]
+    else:
+        head = np.zeros(int(has.sum()))
     res["heads_over_1cm"] = int((head > 0.01).sum())
     res["heads_over_10cm"] = int((head > 0.10).sum())
     res["head_m_where_positive"] = _pct(head[head > 0.01])
-    res["heads_capped"] = int(((nodes["flags"] & H.FLAG_HEAD_CAPPED) != 0).sum())
+    res["heads_capped"] = int(((nodes["flags"] & (1 << 7)) != 0).sum())
 
     # The fourth rule: a node that is not an authored lake, whose bare spill
     # stands above the lowest authored lake inside it.

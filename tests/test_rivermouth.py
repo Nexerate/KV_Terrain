@@ -94,7 +94,7 @@ def test_an_outlet_is_held_by_a_riffle_on_the_river():
     # The lake runs wet through its outlet into the river...
     assert (LEVEL - out[C + 20:C + 36, C]).min() > 1.5
     # ...and the riffle, a river sample 10 cm above the river's own bed, is the
-    # highest point on the way out: the lake's spill, which carries the head.
+    # highest point on the way out: the lake's spill.
     crest = LEVEL - 2.0 + 0.1
     assert np.allclose(out[up], crest)
     assert abs(_highest_on_the_way_out(out, lake) - crest) < 1e-4

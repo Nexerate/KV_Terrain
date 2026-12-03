@@ -54,11 +54,9 @@ window, i.e. finds lower ground. Then the throat goes back on the waterline. On
 Lierne (2026-09-29) 1 488 of 1 573 inlets open (17 shut at the map edge, 68
 unbounded).
 
-OUTLETS open onto a RIFFLE. A real lake stands above its outlet sill by the depth
-of the water leaving over it, and the depression hierarchy models exactly that:
-a node holds water to spill + outflow head, the head being the river surface at
-the spill minus the spill, read only where the spill is a RIVER sample (exporter
-and runtime alike). So an outlet is shaped for that reading:
+OUTLETS open onto a RIFFLE. A node holds water to its spill, so an outlet is
+shaped so that the spill is the riffle's crest, a RIVER sample at the lake's
+level:
 
   * the throat opens and the funnel behind it holds the river's depth until it
     meets deeper lake bed (a narrow channel on across a lake shallower than that);
@@ -362,8 +360,7 @@ def _drainage_counts(bed, allowed):
 def _outlet_riffles(bed, outlets, *, water_type, lake_id, island, p, report,
                     raised_out) -> None:
     """Hold every opened outlet with a riffle: raise the river's first samples to
-    the lake's crest, so the lake's spill is a RIVER sample (which carries an
-    outflow head) and the lake's whole bed joins up before it spills. See the
+    the lake's crest, so the lake's spill is a RIVER sample and the lake's whole bed joins up before it spills. See the
     module docstring."""
     from . import water as kvwater
 
@@ -479,7 +476,7 @@ def carve_river_mouths(
     samples is appended to `raised_out` when given, so the caller can carry the
     riffle into any other copy of the river bed (the polylines' `z`) and stand the
     river's surface there at the lake's level: water leaving over the riffle is
-    the lake's own, and the outflow head is read from that surface.
+    the lake's own.
     """
     from . import rivernet, water as kvwater
 

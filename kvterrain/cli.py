@@ -632,11 +632,6 @@ def cmd_validate_hierarchy(a):
         print(f"[hierarchy] {st['nodes']} nodes, {st['leaves']} leaves, "
               f"{st['minor']} minor, {st['with_lake']} matched to a lake, "
               f"{st['spilling_off_map']} spilling off the map")
-    heads = rep.get("outflow_heads")
-    if heads:
-        print(f"[outflow head] {heads['exact']}/{heads['nodes']} exact, "
-              f"{heads['within_one_surface_code']} within one code step, "
-              f"{heads['mismatched']} mismatched")
     hypso = rep.get("hypsometry")
     if hypso:
         print(f"[hypsometry] {hypso['exact']}/{hypso['nodes']} records exact, "

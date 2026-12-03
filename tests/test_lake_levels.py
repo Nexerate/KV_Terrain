@@ -1,8 +1,8 @@
-"""Outflow head on the hierarchy, and correcting published levels the terrain contradicts."""
+"""A lake against its node's spill, and correcting published levels the terrain contradicts."""
 
 import numpy as np
 
-from kvterrain import core, hierarchy as H, wateraudit, water, watersurface
+from kvterrain import core, hierarchy as H, wateraudit, water
 
 
 def bowl_with_outlet(outlet_is_river=True):
@@ -29,82 +29,37 @@ def audit(level, outlet_is_river=True):
                          tile_cells=14, leaf_tiles_x=1, leaf_tiles_y=1, num_levels=1)
     codes = np.rint(h * 100).astype(np.uint16)       # 1 cm steps
     hier = H.build_hierarchy(codes, 0.0, 655.35, spacing_m=5.0)
-    H.set_outflow_heads(hier, wg.type == water.TYPE_RIVER, channel)
     tin, tout = H.subtree_intervals(hier.nodes)
     rows = wateraudit.audit_lakes(plan, hier, codes, wg, inflow_lakes=set(),
                                   tin=tin, tout=tout)
     return rows[0], hier
 
 
-def test_outflow_head_is_river_depth_at_the_spill():
+def test_a_node_holds_water_to_its_spill():
     row, hier = audit(11.0)
     v = row["node_id"]
     assert abs(float(hier.nodes["spill_m"][v]) - 12.0) < 0.02
-    assert abs(float(hier.nodes["outflow_head_m"][v]) - 2.0) < 0.02
+    assert "outflow_head_m" not in hier.nodes.dtype.names
     assert row["status"] == "ok"
 
 
-def test_outflow_head_uses_surface_atlas_round_trip():
-    h, wg, channel = bowl_with_outlet()
-    channel[wg.type == water.TYPE_RIVER] = 14.003
-    codes = np.rint(h * 100).astype(np.uint16)
-    hier = H.build_hierarchy(codes, 0.0, 655.35, spacing_m=5.0)
-    H.set_outflow_heads(hier, wg.type == water.TYPE_RIVER, channel)
-
-    v = int(hier.labels[7, 7])
-    stored = watersurface.unpack_surface_u16(
-        watersurface.pack_surface_u16(channel, hier.height_min, hier.height_max),
-        hier.height_min, hier.height_max)[7, 11]
-    expected = np.float32(max(
-        np.float64(stored) - np.float64(hier.nodes["spill_m"][v]), 0.0))
-    actual = hier.nodes["outflow_head_m"][v]
-    assert actual.tobytes() == expected.tobytes()
-    raw = np.float32(max(
-        np.float64(channel[7, 11]) - np.float64(hier.nodes["spill_m"][v]), 0.0))
-    assert actual.tobytes() != raw.tobytes()
-
-
-def test_level_within_outflow_head_is_held_and_reproduced():
+def test_a_level_above_the_spill_is_a_finding_even_through_a_river():
     row, hier = audit(13.5)
-    v = row["node_id"]
-    assert row["status"] == "held_by_outflow"
-    n = hier.nodes
-    assert float(n["spill_m"][v] + n["outflow_head_m"][v]) >= 13.5 - 1e-3
-    assert n["flags"][v] & H.FLAG_AUTHORED_LAKE
-
-
-def test_level_above_the_head_is_a_finding():
-    row, _ = audit(16.0)
     assert row["status"] == "level_above_spill"
     assert row["spill_through"] in ("river_channel", "map_edge")
-    assert abs(row["excess_m"] - 2.0) < 0.1
+    assert abs(row["excess_m"] - 1.5) < 0.1
+    assert hier.nodes["flags"][row["node_id"]] & H.FLAG_AUTHORED_LAKE
 
 
-def test_spill_over_land_has_no_head():
-    row, hier = audit(13.5, outlet_is_river=False)
-    assert float(hier.nodes["outflow_head_m"][row["node_id"]]) == 0.0
+def test_excess_is_measured_from_the_spill():
+    row, _ = audit(16.0)
     assert row["status"] == "level_above_spill"
+    assert abs(row["excess_m"] - 4.0) < 0.1
 
 
-def test_a_lake_shallower_than_its_outlet_river_is_matched_through_its_head():
-    # A 13 m lake bed draining into a scour hole at 11.5 behind a riffle at 12 m:
-    # the whole lake stands above its bare spill, held only by the river's depth.
-    h, wg, channel = bowl_with_outlet()
-    h[4:11, 4:11] = 13.0
-    h[7, 10] = 11.5
-    h[7, 11] = 12.0
-    h[7, 12:15] = 11.0
-    wg.lake_table[1]["level_m"] = 13.5
-    plan = core.GridPlan(epsg=25833, spacing_m=5.0, origin_x=0.0, origin_y=0.0,
-                         tile_cells=14, leaf_tiles_x=1, leaf_tiles_y=1, num_levels=1)
-    codes = np.rint(h * 100).astype(np.uint16)
-    hier = H.build_hierarchy(codes, 0.0, 655.35, spacing_m=5.0)
-    H.set_outflow_heads(hier, wg.type == water.TYPE_RIVER, channel)
-    tin, tout = H.subtree_intervals(hier.nodes)
-    row, = wateraudit.audit_lakes(plan, hier, codes, wg, inflow_lakes=set(),
-                                  tin=tin, tout=tout)
-    assert row["status"] == "held_by_outflow" and row["iou"] > 0.95
-    assert abs(row["spill_m"] - 12.0) < 0.02
+def test_a_level_above_a_spill_over_land_is_a_finding():
+    row, _ = audit(13.5, outlet_is_river=False)
+    assert row["status"] == "level_above_spill"
 
 
 def test_a_basin_spilling_into_its_own_lake_is_not_the_lake():

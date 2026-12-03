@@ -31,7 +31,7 @@ def test_new_products_and_manifest(export_dir):
     for f in ("hierarchy.bin", "hypsometry.bin", "catchments.bin", "labels.atlas",
               "flowdir.atlas", "water_audit.json", "lake_islands.bin"):
         assert os.path.exists(os.path.join(export_dir, f))
-    assert m["hierarchy"]["record_bytes"] == 52
+    assert m["hierarchy"]["record_bytes"] == 48
     hypso = m["hierarchy"]["hypsometry"]
     assert hypso["file"] == "hypsometry.bin"
     assert hypso["format"] == "kvterrain-hypsometry/1"
