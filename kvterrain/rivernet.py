@@ -12,24 +12,22 @@ The runtime burn needs all four, so this module keeps them.
 WHERE THE Z COMES FROM
 ----------------------
 Elvenett polylines are 2D. There is no Z in the source to "keep" — it has to be
-constructed. The bed comes from the carved terrain; the surface comes from the
-profile that drove that carve:
+constructed. The surface comes from the shaped profile and the bed from it:
 
-    z(v)     = carved leaf DTM sampled beneath vertex v   <- the BED
     level(v) = shaped centreline profile                  <- the water SURFACE
+    z(v)     = level(v) - the segment's channel depth     <- the BED
 
-Two values per vertex, deliberately, because they have different consumers:
+The export ships base ground (a channel stands at its water), so `z` is the floor
+the runtime's stamp cuts to, not a height read off any terrain.
 
-  * `z` is the BED — the floor of the trench `bathymetry.carve_river_beds` cut —
-    and it is what the burn runs its running-minimum over. Burning against the
-    surface instead would cut ~1-11 m too shallow and leave the DEM dams in place.
   * `level` is the authored water surface, and it is what a river pins to when it
     is not disturbed. `riverbed` caps the raw centreline ground at dry banks,
     makes it downstream-only, smooths its staircase and ties it to confluences
     and lakes. The raster is spread from those same values. Reading a nearest
     raster pixel back here would lose that sub-pixel profile and can introduce
-    rises, so the shaped array is passed directly. `z + carve_depth` remains the
-    compatibility fallback when shaping is disabled.
+    rises, so the shaped array is passed directly. The base ground under the
+    vertex remains the fallback when shaping is disabled.
+  * Inside a lake span `z` is the ground under the vertex.
 
 This is NOT a fitted profile. An earlier revision rasterised the centreline,
 fitted a monotone-descending profile (PAVA) and widened it back out; wherever the
@@ -40,10 +38,9 @@ neighbours, so the runtime read depth >> 0 and the river spiked.
 The defence here is DENSIFICATION plus bank-safe profile shaping, not fitting.
 Vertices are resampled to the leaf spacing before Z is sampled, so the polyline
 follows the real channel instead of cutting chords across it. This module REPORTS
-non-monotonic descent and never corrects `z`; descent is enforced on the terrain before the carve, by
-`riverbed` (the downhill-only bed), and `z` is sampled from that carved bed. The
-numbers here sample bilinearly, so they also read the banks beside a trench and
-do not reach zero even when the channel's own samples never rise.
+non-monotonic descent and never corrects `z`; descent is enforced on the profile
+by `riverbed` (the downhill-only level), and `z` is that level less the channel's
+depth.
 
 FLOW DIRECTION
 --------------
@@ -396,8 +393,8 @@ class TracedNetwork:
 
     Tracing and sampling used to be one pass at the very end of the pipeline. They
     are two now because the downhill river bed (`riverbed`) needs the linked,
-    densified centrelines BEFORE the river carve, while `z` must still be sampled
-    AFTER it. Both stages read this one object, so the bed that was enforced and
+    densified centrelines BEFORE the base ground is set, while the ground
+    under each vertex is read AFTER it. Both stages read this one object, so the bed that was enforced and
     the polylines that ship are the same segments, vertex for vertex.
     """
     segments: list                  # RiverSegment, z/level still None
@@ -420,10 +417,9 @@ def trace_river_network(
 
     `height_nodata` is only consulted for WHERE it is NaN: a run whose every bed
     sample would be nodata is dropped here, before segment ids and links are
-    handed out, exactly as the single pass used to drop it. The carves never change
-    that NaN mask before `leaf_bed_uncarved` is snapshotted, so tracing on the
-    post-snap bed and sampling on the river-carved one agree about which segments
-    exist.
+    handed out, exactly as the single pass used to drop it. Base ground keeps that
+    NaN mask, so tracing on the post-snap ground and sampling on base ground agree
+    about which segments exist.
     """
     stride = float(vertex_stride_m) if vertex_stride_m else float(plan.spacing_m)
     weight_raw = wg.weight_raw if wg.weight_raw is not None else wg.weight
@@ -734,8 +730,8 @@ def build_river_network(
     `traced` is the geometry from `trace_river_network`; without it the trace is
     run here, which is what every caller did before the two were split.
 
-    `height_leaf` must be the LEAF DTM the surface raster was built against, so the
-    polyline `z` (the bed) matches the bed the raster used.
+    `height_leaf` is base ground at leaf resolution. `z` (the bed) is the level
+    less the segment's channel depth, the ground only inside lake spans.
 
     `shaped_profiles`, when supplied, is the per-segment output of
     `riverbed.downhill_profiles`. It is the authority for open-channel `level`:
@@ -746,8 +742,8 @@ def build_river_network(
     `water_surface` remains the compatibility source when no shaped profile is
     supplied. In that path each vertex reads the combined raster verbatim.
 
-    Without `water_surface` the function falls back to `bed + carve depth` plus
-    lake-span pinning, which is correct in the interior and wrong only at those
+    Without `water_surface` the function falls back to the ground under each
+    vertex plus lake-span pinning, which is correct in the interior and wrong only at those
     boundaries.
     """
     depth_by_order = depth_by_order or DEFAULT_RIVER_DEPTH_BY_ORDER
@@ -777,16 +773,15 @@ def build_river_network(
     for s in segments:
         xy = s.xy
         row, col = world_to_grid(plan, xy[:, 0], xy[:, 1])
-        z = _bilinear(height_leaf, row, col)
-        # Nodata bed samples along the channel are interpolated from their finite
-        # neighbours rather than dropped — a hole in the middle of a polyline would
-        # otherwise break the burn's running minimum.
-        z = _fill_nan_1d(z)
+        ground = _bilinear(height_leaf, row, col)
+        # Nodata samples along the channel are interpolated from their finite
+        # neighbours rather than dropped, so a polyline has no hole in it.
+        ground = _fill_nan_1d(ground)
 
-        # Fallback surface: the trench floor plus the depth that was carved to
-        # make it, i.e. the ground the channel was cut from. Overwritten below
-        # wherever the raster actually carries a surface at this vertex.
-        level = z + segment_depth(s, depth_by_order, depth_scale)
+        # Fallback surface: the base ground, which on a channel stands at its
+        # water. Overwritten below wherever a shaped profile or the raster
+        # carries a surface at this vertex.
+        level = ground.astype(np.float64, copy=True)
 
         if shaped_profiles is not None and s.seg_id in shaped_profiles:
             shaped = np.asarray(shaped_profiles[s.seg_id][2], dtype=np.float64)
@@ -862,10 +857,23 @@ def build_river_network(
                     nxt = level[i]
                 matched_to_surface += int((level < before - 1e-6).sum())
 
-        s.z = z.astype(np.float32)
+        s.z = ground.astype(np.float32)
         s.level = level.astype(np.float32)
 
     branch_ends_retied = _retie_branch_ends(segments)
+    # The bed: the level less the channel's depth on the open channel, which is
+    # what the runtime's stamp cuts below base ground. Inside a lake span `z`
+    # stays the ground there.
+    for s in segments:
+        depth = segment_depth(s, depth_by_order, depth_scale)
+        open_vertex = np.ones(s.n, dtype=bool)
+        for a, b, _lid in s.lake_spans:
+            open_vertex[a:b + 1] = False
+        lv = s.level.astype(np.float64)
+        take = open_vertex & np.isfinite(lv)
+        z = s.z.astype(np.float64)
+        z[take] = lv[take] - depth
+        s.z = z.astype(np.float32)
 
     junctions = _detect_junctions(segments, wg)
     lakes = build_lake_records(plan, wg)
@@ -1136,9 +1144,8 @@ def build_lake_records(plan: core.GridPlan, wg: kvwater.WaterGrid) -> list:
 def validate_descent(segments: list, tol_m: float = DESCENT_TOL_M) -> dict:
     """
     Count vertices whose bed rises going downstream. Reported, NOT fixed here:
-    `z` is sampled, never smoothed. Descent is enforced on the terrain itself by
-    `riverbed` before the carve; bilinear sampling still reads the banks beside a
-    narrow trench, so this count does not reach zero.
+    `z` is never smoothed. Descent is enforced on the level by `riverbed`; `z`
+    rises where a segment's depth changes or a lake span's ground joins it.
     """
     rising = 0
     total = 0
@@ -1374,8 +1381,9 @@ def write_rivers_bin(net: RiverNetwork, plan: core.GridPlan, path: str) -> dict:
                    "4294967295 means unavailable",
         "vertex_fields": ["x_rel_origin_m", "y_rel_origin_m", "z_bed_m", "level_surface_m"],
         "vertex_order": "upstream_to_downstream",
-        "note": ("z is the sampled DTM BED — the floor of the carved channel — burn "
-                 "against this. level is the shaped water SURFACE: capped at dry "
+        "note": ("z is the BED: level less the segment's channel depth (the ground "
+                 "inside lake spans); heights.atlas is base ground, so this is the "
+                 "floor the runtime cuts to. level is the shaped water SURFACE: capped at dry "
                  "banks, downstream-only, smoothed, accordant at confluences and "
                  "graded onto lakes (authored lake level inside a span) — pin to "
                  "this. Loaded once, resident; not streamed."),
@@ -1555,7 +1563,7 @@ def write_river_widths_bin(net: RiverNetwork, path: str) -> dict:
         "bytes": os.path.getsize(path),
         "quantity": "full VISUAL channel width in metres at each rivers.bin vertex, "
                     "same segment and vertex order",
-        "note": "What the export rasterised, carved and levelled the river to: "
+        "note": "What the export rasterised and levelled the river to: "
                 "Kartverket N50's river areas and width classes where they exist, "
                 "the hydraulic width (rivers.bin width_m, from discharge) elsewhere. "
                 "width_m stays the hydraulic width for the solver.",

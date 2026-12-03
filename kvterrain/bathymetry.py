@@ -25,24 +25,18 @@ therefore detects voids PHYSICALLY: a lake sample is a void if it is non-finite
 OR sits more than `void_below_shore_m` below its own shoreline. It then fills
 each lake's voids with that lake's (flat) shoreline elevation.
 
-RIVERS ARE CARVED HERE TOO (`carve_river_beds`), for a different reason. A river's
-water surface is the DTM's own terrain height beneath it — see
-`watersurface.river_surface_moh` — so without a trench there is no water column at
-all. The trench is what makes a river visible, and cutting DOWN for it is what
-keeps the water surface welded to the ground it runs over instead of floating
-above it.
+RIVERS ARE NOT CUT HERE. The export ships base ground: a river's samples stand
+at its water level (or lower, where the scan is lower), and the runtime cuts the
+trench. `river_cross_section_depth` is the rule it cuts by, used for the area
+rivers' depths (river_area_beds.bin).
 
-CALL ORDER (this is the contract; the carves do NOT do it for you):
+CALL ORDER:
 
     leaf = fill_lake_surface(leaf, wg.type)          # repair voids
-    uncarved = leaf.copy()                           # river SURFACE reads this
-    leaf = carve_river_beds(leaf, wg.type, wg.weight, spacing, ...)
-    leaf = carve_lake_beds(leaf, wg.type, spacing,   # then carve the bowl
+    scan = leaf.copy()                               # river SURFACE reads this
+    leaf = <base ground on the river mask>           # process.base_river_ground
+    leaf = carve_lake_beds(leaf, wg.type, spacing,   # then the lake bowls
                            surface_moh=lake_surf, ...)
-
-The snapshot is load-bearing: `watersurface.river_surface_moh` must read the bed
-as it was BEFORE the river carve, or the surface follows the trench down and the
-water column closes to zero.
 
 Earlier revisions of this docstring claimed `carve_lake_beds` invoked
 `fill_lake_surface` automatically via `fill_voids=True`. IT NEVER DID — the
@@ -142,9 +136,6 @@ DEFAULT_RIVER_DEPTH_BY_ORDER = {
 # gorge it runs through is exactly the artefact this bounds. 2 m is about the
 # largest step a real bank makes within one 5 m texel of a channel.
 DEFAULT_BANK_TOLERANCE_M = 2.0
-# Ground the scan saw within this of a channel's measured level is that channel's
-# water; higher ground inside the river mask is a bar or a bank and stays dry.
-SCANNED_WATER_TOL_M = 0.15
 
 
 def depth_for_order(order: int, table: dict, scale: float = 1.0) -> float:
@@ -851,178 +842,67 @@ def carve_lake_beds(
     return out
 
 
-def carve_river_beds(
-    height_m: np.ndarray,
+def river_cross_section_depth(
     water_type: np.ndarray,
     order: np.ndarray,
     spacing_m: float,
     *,
-    level: np.ndarray | None = None,
-    bank_tolerance_m: float = DEFAULT_BANK_TOLERANCE_M,
     depth_by_order: dict | None = None,
     depth_scale: float = 1.0,
     width_by_order: dict | None = None,
     width_scale: float = 1.0,
     width_m: np.ndarray | None = None,
     depth_m: np.ndarray | None = None,
-    bed_target: np.ndarray | None = None,
-    surface_target: np.ndarray | None = None,
 ) -> np.ndarray:
     """
-    Cut a trench under every river pixel: deepest along the channel's middle,
-    feathering to nearly nothing at the banks, with the maximum depth set by that
-    pixel's Strahler order (`DEFAULT_RIVER_DEPTH_BY_ORDER`, scaled) — or, where
-    `depth_m` is given (the per-pixel discharge depth, `rivernet.depth_from_discharge`),
-    by that, scaled.
+    The river cross-section rule, per sample: how deep a channel's bed lies below
+    its water level, deepest along the channel's middle and feathering to nothing
+    at its banks. Zero off the river mask. Nothing is cut here: the export ships
+    base ground, and this depth is what the runtime cuts (an area river's from
+    river_area_beds.bin; a line river's own stamp follows the same profile).
 
-    WHY THIS EXISTS. The river water surface is the terrain height under the
-    channel (`watersurface.river_surface_moh`), and the runtime derives
-    `depth = surface - terrain`. Carve nothing and that depth is zero everywhere:
-    the rivers vanish. The predecessor solved it from the other side — leave the
-    terrain alone and RAISE the surface 1.5-11 m above it — which gave every river
-    a guaranteed water column at the cost of standing it on top of the landscape.
-    On flat ground, and anywhere the DTM's channel was too shallow to swallow the
-    raise, the result read as a hose of water draped over the terrain, crossing
-    contours it should have followed. Cutting down instead puts the water where
-    water goes and cannot produce that artefact at any depth, because the surface
-    is pinned to the ground by construction.
+    The maximum depth is the pixel's Strahler order's (`DEFAULT_RIVER_DEPTH_BY_ORDER`,
+    scaled), or its discharge depth (`depth_m`, `rivernet.depth_from_discharge`)
+    where set. The profile across is smoothstep(d / ref): `d` the distance to the
+    nearest non-river sample less half a cell (the notional bank half a texel
+    outside the outermost wet sample), `ref` the MODELLED half-width for the
+    order, capped by how far this channel really reaches from its own banks, so a
+    channel that rasterised narrower than its model still bottoms out. A channel
+    one sample wide takes its full depth.
 
-    The cross-section is scaled by the MODELLED channel width for the order (the
-    same `water.DEFAULT_WIDTH_BY_ORDER` table that decided how many pixels the
-    river seeded), not by a fixed number of texels, so a trunk river gets a wide
-    bowl and a stream gets a narrow slot. A channel only one sample wide has no
-    room to feather and takes its full depth as a step — which is correct: it is
-    one texel of water, and half-carving it would render it as nothing at all.
-
-    `level` (the water level from `watersurface.river_surface_moh`) makes the carve
-    STOP AT THE WATERLINE. A sample on the level takes the full trench; one standing
-    more than `bank_tolerance_m` above it takes less; one standing more than twice
-    that above it — a bank, or a cliff face the rasterised buffer lapped onto — is
-    not touched at all and renders dry. Without this the trench was cut wherever the
-    mask went, several metres up cliffs included, notching terrain that will never
-    hold water and painting a film of water up it.
-
-    Rivers are NOT flattened, only lowered: the trench follows the DTM's own
-    longitudinal profile, so the channel keeps descending exactly as the terrain
-    does and no bed elevation is ever invented. Lake pixels are untouched (lake
-    beats river in the mask, and lakes have their own carve).
-
-    SAFE FOR THE SOLVER, for the same reason the lake carve is and one more: this
-    only ever LOWERS, and it lowers along a drainage line, so it can deepen a
-    channel the burn already wants open but cannot dam one. It could in principle
-    breach a divide, if ELVIS ever routed a channel across one — that would be a
-    source-data error, and a 1-11 m trench is not what would make it visible.
-
-    NOT re-applied per pyramid level. A coarse level averages the trench with its
-    banks, so `surface - coarse_terrain` shrinks and distant thin rivers fade (the
-    readme quantifies it). Carving each level instead would hold the depth, at the
-    cost of widening the trench to a whole coarse cell and popping as the viewer
-    approaches — a display trade, not a correctness one, and not taken here.
-
-    `bed_target` (m.o.h. per sample, NaN where unset; from
-    `riverbed.downhill_river_bed`) is the downhill-only bed. A sample standing above
-    it is lowered TOWARD it by the same weight the trench uses — cross-section times
-    bank taper — so the channel middle reaches it, a bank above the waterline is
-    still left alone, and no sample is ever cut below it. The taper keeps measuring
-    against `level` as passed, which must be the ORIGINAL channel level, not the
-    lowered one, or lowering the level would switch the carve off.
-
-    `surface_target` is that shaped level raster, which can stand below the scanned
-    water (the downhill shaping carries a level past a flight seam where the scan
-    steps up). The channel's scanned water, ground within SCANNED_WATER_TOL_M of
-    `level`, is cut to the trench below the shaped level, so a held-down river keeps
-    its depth instead of lying flat on the waterline. Only within the bank
-    tolerance of the shaped level, so a cliff the strip lapped onto is never cut.
-    A bar or bank standing higher than the scanned water keeps the ordinary carve
-    and renders dry.
-
-    `order` is the per-pixel stream order (`WaterGrid.weight`). Returns a copy.
+    `order` is the per-pixel stream order (`WaterGrid.weight`).
     """
     from . import water as kvwater
 
-    if height_m.shape != water_type.shape:
-        raise ValueError(
-            f"height_m {height_m.shape} and water_type {water_type.shape} must match"
-        )
     depth_by_order = depth_by_order or DEFAULT_RIVER_DEPTH_BY_ORDER
     width_by_order = width_by_order or kvwater.DEFAULT_WIDTH_BY_ORDER
-
-    out = height_m.copy()
-    is_river = (water_type == TYPE_RIVER_VALUE) & np.isfinite(out)
+    is_river = water_type == TYPE_RIVER_VALUE
+    out = np.zeros(water_type.shape, dtype=np.float32)
     if not is_river.any():
         return out
 
-    # Distance from each channel sample to the nearest non-channel sample. As in
-    # the lake carve this bottoms out at one whole cell, so half a cell is taken
-    # off to put the notional bank half a texel outside the outermost wet sample.
-    dist = distance_transform_edt(
-        water_type == TYPE_RIVER_VALUE, sampling=(spacing_m, spacing_m))
+    dist = distance_transform_edt(is_river, sampling=(spacing_m, spacing_m))
     dist = (dist - 0.5 * spacing_m).astype(np.float32)
 
-    # Per-pixel max depth and channel half-width, filled by unique order so the
-    # table lookups run a handful of times rather than once per pixel.
     orders = np.asarray(order, dtype=np.int32)
     depth_max = np.zeros(out.shape, dtype=np.float32)
     for o in np.unique(orders[is_river]):
         depth_max[is_river & (orders == o)] = depth_for_order(
             int(o), depth_by_order, depth_scale)
     if depth_m is not None:
-        # Per-pixel discharge depth (WaterGrid.depth_m) wins where it is set.
         dm = np.asarray(depth_m, dtype=np.float32)
         have = is_river & (dm > 0)
         depth_max[have] = dm[have] * float(depth_scale)
     half_w = channel_half_width_m(orders, is_river, spacing_m,
                                   width_by_order, width_scale, width_m=width_m)
 
-    # The MODELLED half-width can exceed the width the channel actually got on the
-    # grid — an order-4 river is modelled 8 m wide but rasterises to two texels at
-    # 5 m spacing. Normalising by the model alone would then leave that channel at
-    # ~two thirds of its depth everywhere, deepest-point included. So the reference
-    # is capped by how far this channel really reaches from its own banks, taken as
-    # a local maximum of `dist` over a window wide enough for the widest modelled
-    # channel. Wide rivers are unaffected (their local reach IS the modelled
-    # half-width); narrow ones now bottom out properly.
     from scipy.ndimage import maximum_filter
 
-    widest = float(np.max(half_w[is_river])) if is_river.any() else spacing_m
+    widest = float(np.max(half_w[is_river]))
     k = int(min(2 * int(np.ceil(widest / max(spacing_m, 1e-6))) + 1, 33))
     reach = maximum_filter(dist, size=max(k, 3))
     ref = np.minimum(half_w, np.maximum(reach, 0.5 * spacing_m))
-
     with np.errstate(invalid="ignore", divide="ignore"):
         frac = _smoothstep(dist / np.maximum(ref, 1e-6))
-    weight = frac
-    cut = cut_full = depth_max * frac
-
-    # Stop at the waterline. `e` is how far this sample stands above its channel's
-    # water level; the trench is cut in FULL while that is within the bank
-    # tolerance, then tapers linearly to nothing at twice it. Cutting in full up to
-    # the tolerance is what keeps the channel wet and continuous — the centreline
-    # itself has e = 0 and always takes the whole trench — while the taper is what
-    # stops the trench being gouged several metres up a cliff face the rasterised
-    # buffer happened to lap onto, and stops it ending in a step.
-    if level is not None:
-        b = max(float(bank_tolerance_m), 1e-3)
-        e = height_m.astype(np.float32) - np.asarray(level, dtype=np.float32)
-        e = np.where(np.isfinite(e), e, 0.0)     # no level here -> no taper
-        taper = np.clip((2.0 * b - e) / b, 0.0, 1.0)
-        cut = cut * taper
-        weight = frac * taper
-
-    out[is_river] = (out[is_river] - cut[is_river]).astype(out.dtype)
-    if bed_target is not None:
-        tgt = np.asarray(bed_target, dtype=np.float32)
-        h0 = height_m.astype(np.float32)
-        sel = is_river & np.isfinite(tgt) & (h0 > tgt)
-        pulled = h0[sel] - (h0[sel] - tgt[sel]) * weight[sel]
-        out[sel] = np.minimum(out[sel], pulled).astype(out.dtype)
-    if surface_target is not None:
-        surf = np.asarray(surface_target, dtype=np.float32)
-        h0 = height_m.astype(np.float32)
-        sel = (is_river & np.isfinite(surf) & (out > surf - cut_full) &
-               (h0 - surf <= max(float(bank_tolerance_m), 0.0)))
-        if level is not None:
-            lv = np.asarray(level, dtype=np.float32)
-            sel &= ~(h0 > lv + SCANNED_WATER_TOL_M)
-        out[sel] = (surf[sel] - cut_full[sel]).astype(out.dtype)
+    out[is_river] = (depth_max * frac)[is_river]
     return out

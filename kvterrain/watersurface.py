@@ -19,8 +19,8 @@ derived here from the leaf DTM under each channel's CENTRELINE:
 
 `riverbed.downhill_river_bed` then replaces that raster with the spread of a
 bank-capped, downstream-only, symmetrically smoothed vertex profile, accordant at
-confluences and graded onto lakes. The water column comes from the matching trench
-`bathymetry.carve_river_beds` cuts beneath. The raise-only lake tie-in remains as a
+confluences and graded onto lakes. The export ships base ground (the river at its
+level); the water column is the trench the runtime cuts beneath it. The raise-only lake tie-in remains as a
 raster guard after the vertex-level inlet grade.
 
 Up to 0.5.0 this added a raise by Strahler order instead — `bed + 1.5..11 m` — and
@@ -238,12 +238,13 @@ def river_surface_moh(
 
     Each river pixel's surface is its CHANNEL's level — the leaf-DTM ground under that
     channel's centreline, spread flat across the buffer that centreline seeded, read from the
-    bed as it stood BEFORE `bathymetry.carve_river_beds` cut the trench:
+    scan (before base ground is set on the rivers):
 
         surface(x) = channel_level(x)        # see channel_level
 
-    The runtime derives depth as (surface - terrain) against the CARVED terrain it ships with,
-    so the water column is the full trench depth along the channel, tapers off as the ground
+    The runtime derives depth as (surface - terrain) against base ground with its own trench
+    cut in (rivers.bin, river_area_beds.bin), so the water column is the full trench depth
+    along the channel, tapers off as the ground
     rises away from it, and reaches zero on the bank — the waterline lands where the ground
     crosses the level, at the resolution of the height data rather than at the resolution of
     the rasterised buffer.
@@ -264,7 +265,7 @@ def river_surface_moh(
     spike (it is measured ground, never fitted) and cannot float (it is capped at
     `bank_tolerance_m` above any sample's own ground).
 
-    `height_uncarved` is the LEAF (finest) DTM (SY,SX), void-repaired but not yet river-carved.
+    `height_uncarved` is the LEAF (finest) DTM (SY,SX), void-repaired, before base ground is set on the rivers.
     `feats` supplies the centrelines, unless `centrelines` (a list of (N,2) xy
     arrays: the traced segments after `thalweg.snap_segments`) replaces them. `lake_surface` (from WaterGrid.lake_surface_moh), when
     given, RAISES river pixels adjacent to a lake to the lake's surface — never lowers them —

@@ -46,8 +46,14 @@ def _scene(river_depth=2.0, depth=None):
     return plan, bed.astype(np.float32), typ, lake_id, surf, seg, lake, ring
 
 
+def _vertex_bed(plan, bed, seg):
+    ri, ci = rivernet._nearest_idx(plan, seg.xy)
+    return {seg.seg_id: bed[ri, ci].astype(np.float64)}
+
+
 def _carve(plan, bed, typ, lake_id, surf, seg, raised=None, **kw):
-    mouths = rivermouth.find_mouths(plan, [seg], bed, surf, spacing_m=SP)
+    mouths = rivermouth.find_mouths(plan, [seg], _vertex_bed(plan, bed, seg), surf,
+                                    spacing_m=SP)
     out, rep = rivermouth.carve_river_mouths(
         bed.copy(), mouths, plan=plan, water_type=typ, lake_id=lake_id,
         params=rivermouth.MouthParams(**kw), raised_out=raised)
@@ -150,7 +156,8 @@ def test_an_inlet_stays_shut_where_the_lake_would_drain_through_it():
 
 def test_a_trenched_river_does_not_carry_its_trench_into_the_lake():
     plan, bed, typ, lake_id, surf, seg, lake, ring = _scene(river_depth=20.0)
-    mouths = rivermouth.find_mouths(plan, [seg], bed, surf, spacing_m=SP)
+    mouths = rivermouth.find_mouths(plan, [seg], _vertex_bed(plan, bed, seg), surf,
+                                    spacing_m=SP)
     assert {m.kind for m in mouths} == {rivermouth.INFLOW, rivermouth.OUTFLOW}
     by = {m.kind: m for m in mouths}
     assert by[rivermouth.INFLOW].depth_m == 3.0        # order 3's modelled depth
