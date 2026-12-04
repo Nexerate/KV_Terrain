@@ -618,6 +618,7 @@ def downhill_profiles(
     order, n_cyclic = _topological_order(segs)
 
     out: dict = {}
+    cap_probe: dict = {}
     ceilings: dict = {}
     safety_floors: dict = {}
     half_widths: dict = {}
@@ -697,10 +698,24 @@ def downhill_profiles(
         half_widths[sid] = half_w
         ceiling = (_bank_ceiling(plan, s.xy, bank_ground, wg.type, bank_half)
                    if wg is not None else np.full(g.shape, np.inf, dtype=np.float64))
+        uncapped_ceiling = ceiling
         if outer_ceiling is not None and sid in outer_ceiling:
             oc = np.asarray(outer_ceiling[sid], dtype=np.float64)
             if oc.shape == ceiling.shape:
                 ceiling = np.where(np.isfinite(oc), np.fmin(ceiling, oc), ceiling)
+                if starting_profiles is None:
+                    # What the cap does, measured in this same run: the plain
+                    # running-minimum shape with and without it, each seeded
+                    # from its own upstream chain.
+                    r_ = min(6, max(2, int(np.ceil(half_w / max(plan.spacing_m, 1e-9)))))
+                    sc = min([cap_probe[u][0][-1] for u in s.upstream if u in cap_probe],
+                             default=np.inf)
+                    sn = min([cap_probe[u][1][-1] for u in s.upstream if u in cap_probe],
+                             default=np.inf)
+                    with_cap = _shape_profile(lvl, ceiling, r_, sc)
+                    without = _shape_profile(lvl, uncapped_ceiling, r_, sn)
+                    binds = np.isfinite(oc) & (oc < np.fmin(uncapped_ceiling, lvl) - 0.01)
+                    cap_probe[sid] = (with_cap, without, binds)
         ceilings[sid] = ceiling
         safety_floors[sid] = (
             rivernet._fill_nan_1d(rivernet._bilinear(high_ground, row, col))
@@ -970,8 +985,31 @@ def downhill_profiles(
         for first, crest in getattr(s, "barriers", []):
             n_barriers += 1
             barrier_m += float(np.hypot(*np.diff(s.xy[first:crest + 1], axis=0).T).sum())
+    cap_report: dict = {}
+    if cap_probe:
+        d_all, d_bind, worst = [], [], []
+        for sid, (w, wo, binds) in cap_probe.items():
+            d = wo - w
+            low = np.isfinite(d) & (d > 0.01)
+            d_all.append(d[low]); d_bind.append(d[low & binds])
+            if low.any():
+                k = int(np.argmax(np.where(low, d, -np.inf)))
+                x, y = by_id[sid].xy[k]
+                worst.append((float(d[k]), int(sid), k, float(x), float(y)))
+        a = np.concatenate(d_all); bd = np.concatenate(d_bind)
+        drag = a.size - bd.size
+        pct = lambda v, q: round(float(np.percentile(v, q)), 3) if v.size else 0.0
+        cap_report = {
+            "vertices_lowered": int(a.size), "vertices_where_cap_binds": int(bd.size),
+            "vertices_dragged_by_running_min": int(drag),
+            "drop_median_m": pct(a, 50), "drop_p95_m": pct(a, 95),
+            "drop_max_m": round(float(a.max()), 3) if a.size else 0.0,
+            "worst": [dict(drop_m=round(w[0], 3), seg_id=w[1], vertex=w[2],
+                           x=w[3], y=w[4]) for w in sorted(worst, reverse=True)[:5]],
+        }
     return {
         "profiles": out,
+        "outer_cap": cap_report,
         "barriers_kept": n_barriers,
         "barrier_flank_m": round(barrier_m, 1),
         "ceilings": ceilings,
@@ -1061,6 +1099,7 @@ def downhill_river_bed(
         "local_confluence_repair": prof["local_confluence_repair"],
         "barriers_kept": prof["barriers_kept"],
         "barrier_flank_m": prof["barrier_flank_m"],
+        "outer_cap": prof.get("outer_cap", {}),
         "barrier_rule": (f"a cut over {BARRIER_CUT_M:g} m below the capped ground "
                          f"for over {BARRIER_MIN_LENGTH_M:g} m is a ridge the "
                          "mapped line crosses: its upstream flank keeps its own "

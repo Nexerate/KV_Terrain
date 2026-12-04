@@ -476,6 +476,10 @@ def run_process(
                 del low_level
                 bed_report["bank_profile_passes"] = int(passes)
                 bed_report["outer_ceiling"] = outer_report
+                # The cap is measured on the first pass, which shapes from scratch.
+                if bed_report.get("outer_cap"):
+                    outer_report["effect"] = bed_report["outer_cap"]
+                bed_report.pop("outer_cap", None)
             leaf = leaf_uncarved.copy()
             ground_report = base_river_ground(
                 leaf, plan, traced.segments, river_mask, river_surf,
@@ -1045,42 +1049,57 @@ def river_ground_mask(plan, segments: list, water_type: np.ndarray,
 def river_outer_ceiling(plan, segments: list, mask: np.ndarray, scan: np.ndarray,
                         water_type: np.ndarray) -> tuple[dict, dict]:
     """
-    Per open-channel vertex, the lowest scan on land one sample outside the river
-    mask within the vertex's half-width plus two cells (seg_id -> metres, inf
-    where none). The downhill profile caps its level there
-    (`riverbed.downhill_profiles`'s `outer_ceiling`).
+    Per open-channel vertex, the lowest ground just outside the river mask ACROSS
+    the channel: along the vertex's normal, both ways, the first sample past the
+    mask's edge, read only if it is land; the lower of the two sides (seg_id ->
+    metres, inf where neither side reaches land within the half-width plus three
+    cells). Read across the channel and at the vertex's own position along it,
+    never ahead, so a stream's own fall does not pull its level down. The
+    downhill profile caps its level there (`riverbed.downhill_profiles`'s
+    `outer_ceiling`).
     """
-    from scipy.ndimage import binary_dilation, minimum_filter
-
-    from . import water
+    from . import riverbed, water
 
     sp = float(plan.spacing_m)
-    ring = (binary_dilation(mask, structure=np.ones((3, 3), bool)) & ~mask
-            & (water_type == water.TYPE_LAND))
-    ring_scan = np.where(ring & np.isfinite(scan), scan, np.inf).astype(np.float32)
-    del ring
-    want: dict = {}
+    SY, SX = mask.shape
+    land = water_type == water.TYPE_LAND
+    out: dict = {}
+    capped = 0
     for s in segments:
         if s.xy is None or s.n < 1:
             continue
-        ri, ci = rivernet._nearest_idx(plan, s.xy)
-        rad = np.ceil(_segment_half_widths(s, sp) / sp).astype(int) + 2
+        xy = np.asarray(s.xy, dtype=np.float64)
+        cap = np.full(s.n, np.inf)
         open_v = np.ones(s.n, dtype=bool)
         for a, b, _lid in s.lake_spans:
             open_v[a:b + 1] = False
-        for R in np.unique(rad[open_v]):
-            sel = open_v & (rad == R)
-            want.setdefault(int(R), []).append((s.seg_id, np.flatnonzero(sel),
-                                                ri[sel], ci[sel]))
-    out = {s.seg_id: np.full(s.n, np.inf) for s in segments if s.xy is not None}
-    for R, items in sorted(want.items()):
-        low = minimum_filter(ring_scan, size=2 * R + 1, mode="constant", cval=np.inf)
-        for sid, k, r, c in items:
-            out[sid][k] = low[r, c]
-        del low
-    del ring_scan
-    caps = np.concatenate([v[np.isfinite(v)] for v in out.values()]) if out else np.zeros(0)
-    return out, {"vertices_with_outer_ground": int(caps.size)}
+        normals = riverbed._vertex_normals(xy)
+        reach = _segment_half_widths(s, sp) + 3.0 * sp
+        steps = int(np.ceil(float(reach.max()) / (0.5 * sp)))
+        for side in (1.0, -1.0):
+            found = ~open_v.copy()
+            val = np.full(s.n, np.inf)
+            for k in range(1, steps + 1):
+                t = k * 0.5 * sp
+                todo = ~found & (t <= reach)
+                if not todo.any():
+                    break
+                pts = xy[todo] + side * t * normals[todo]
+                ri, ci = rivernet._nearest_idx(plan, pts)
+                ok = (ri >= 0) & (ri < SY) & (ci >= 0) & (ci < SX)
+                ri, ci = np.clip(ri, 0, SY - 1), np.clip(ci, 0, SX - 1)
+                outside = ok & ~mask[ri, ci]
+                idx = np.flatnonzero(todo)
+                hit = idx[outside]
+                g = scan[ri[outside], ci[outside]].astype(np.float64)
+                is_land = land[ri[outside], ci[outside]] & np.isfinite(g)
+                val[hit[is_land]] = g[is_land]
+                found[hit] = True
+                found[idx[~ok]] = True
+            cap = np.minimum(cap, val)
+        out[s.seg_id] = cap
+        capped += int(np.isfinite(cap).sum())
+    return out, {"vertices_with_outer_ground": capped}
 
 
 def _vertex_levels(plan, segments: list, shaped_profiles: Optional[dict],

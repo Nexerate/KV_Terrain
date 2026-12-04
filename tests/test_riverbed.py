@@ -419,3 +419,18 @@ def test_a_guide_line_takes_a_lower_shared_sample_without_being_dragged_down():
     assert np.allclose(line[10:12], 95.0 - 0.01)      # the meeting samples
     assert np.allclose(line[12:], trunk.level[12:] - 0.01)   # then its own level
     assert rep["samples_taking_a_lower_meeting_path"] == 2
+
+
+def test_outer_ceiling_reads_across_the_channel_not_ahead():
+    plan, ground, wg = world()                # falls 0.5 m per column downstream
+    tn = traced([seg(0, range(2, 31))])
+    mask = process.river_ground_mask(plan, tn.segments, wg.type, np.zeros(0, np.intp))
+    scan = ground + 2.0                       # banks 2 m above the valley line
+    rows = np.flatnonzero(mask[:, 15])
+    scan[rows.max() + 1, 15] = 0.0            # one low sample beside vertex 13
+    cap, _ = process.river_outer_ceiling(plan, tn.segments, mask, scan, wg.type)
+    c = cap[0]
+    assert c[13] == 0.0
+    others = np.delete(np.arange(29), 13)
+    # Elsewhere the cap is the bank beside the vertex, not ground downstream.
+    assert np.allclose(c[others[2:-2]], ground[ROW, 2:31][others[2:-2]] + 2.0)
