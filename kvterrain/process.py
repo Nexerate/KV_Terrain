@@ -477,10 +477,22 @@ def run_process(
                     "source_kind": source_kind, "plan": plan},
             inputs=[heights, features, survey_layers, n50_layer])
         cache = stage_cache or stagecache.StageCache(None, [k for k, _, _ in STAGES])
+        # Arrays the front rebuilds in a second or two from what is kept are
+        # not saved: each is dropped only when its rebuild matches it exactly.
+        rebuild = {
+            "leaf": lambda st: st["leaf_uncarved"].copy(),
+            "lake_surf": lambda st: st["water_leaf"].lake_surface_moh(),
+            "river_surf_measured": lambda st: watersurface.apply_lake_tie_in(
+                st["river_level"], st["lake_tie"]),
+            "mouth_band": lambda st: _mouth_band(plan, st["traced"].segments,
+                                                 st["water_leaf"]),
+        }
         front = cache.load("front", front_key, FRONT_STAGES)
         if front is None:
             front = _front(leaf)
-            cache.save("front", front_key, front)
+            cache.save("front", front_key, front, rebuild=rebuild)
+        else:
+            stagecache.restore(front, rebuild)
         (water_leaf, lake_count, leaf, snap_report, leaf_uncarved, level_report, lake_surf, shores, traced, hydrology_report, centres, vertex_w, width_report, thalweg_report, areas, river_level, mouth_band, lake_tie, river_surf_measured) = (
             front[k] for k in ("water_leaf", "lake_count", "leaf", "snap_report", "leaf_uncarved", "level_report", "lake_surf", "shores", "traced", "hydrology_report", "centres", "vertex_w", "width_report", "thalweg_report", "areas", "river_level", "mouth_band", "lake_tie", "river_surf_measured"))
         del front

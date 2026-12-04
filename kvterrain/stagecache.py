@@ -17,8 +17,10 @@ loaded: changing any of the three makes a different key. Nothing is ever
 invalidated by hand; `rerun_from` only skips reading the cache for that stage
 and those after it (the fresh result is still written).
 
-Entries are pickles under `<dir>/<stage>-<key>.pkl`. The two newest per stage
-are kept, so switching between two branches does not recompute.
+Entries are pickles under `<dir>/<stage>-<key>.pkl`; only the newest per stage
+is kept (a Norefjell front is several GB). Arrays the caller can rebuild cheaply
+from what is kept are left out, each only after its rebuild was checked to match
+it exactly (`save(..., rebuild=)`, `restore`).
 """
 
 from __future__ import annotations
@@ -34,7 +36,7 @@ from typing import Iterable, Optional
 import numpy as np
 
 _PKG_DIR = os.path.dirname(os.path.abspath(__file__))
-KEEP_PER_STAGE = 2
+KEEP_PER_STAGE = 1
 
 
 def _kvterrain_imports(path: str) -> set:
@@ -123,6 +125,22 @@ def key(code: str, config, inputs) -> str:
     return h.hexdigest()
 
 
+_REBUILT = "__stagecache_rebuilt__"
+
+
+def _same(a, b) -> bool:
+    if isinstance(a, np.ndarray) and isinstance(b, np.ndarray):
+        return (a.dtype == b.dtype and a.shape == b.shape
+                and np.array_equal(a, b, equal_nan=a.dtype.kind == "f"))
+    return False
+
+
+def restore(state: dict, rebuild: dict) -> None:
+    """Rebuild, in place, the entries `save` left out of a loaded state."""
+    for key_ in state.pop(_REBUILT, []):
+        state[key_] = rebuild[key_](state)
+
+
 class StageCache:
     """`dir` None switches caching off. `order` is the stages in run order, so
     `rerun_from` can tell which come after it."""
@@ -166,14 +184,25 @@ class StageCache:
         self.report[name] = f"hit ({time.perf_counter() - t0:.1f} s to load)"
         return state
 
-    def save(self, name: str, k: str, state: dict) -> None:
+    def save(self, name: str, k: str, state: dict,
+             rebuild: Optional[dict] = None) -> None:
+        """Write `state`. `rebuild` maps a key of it to a function of the state
+        that recomputes it; that entry is left out of the file when the function
+        reproduces it exactly, and `restore` rebuilds it on load."""
         if self.dir is None:
             return
         os.makedirs(self.dir, exist_ok=True)
         p = self._path(name, k)
         tmp = p + f".tmp{os.getpid()}"
+        kept = dict(state)
+        dropped = []
+        for key_, fn in (rebuild or {}).items():
+            if key_ in kept and _same(fn(state), kept[key_]):
+                del kept[key_]
+                dropped.append(key_)
+        kept[_REBUILT] = dropped
         with open(tmp, "wb") as fh:
-            pickle.dump(state, fh, protocol=5)
+            pickle.dump(kept, fh, protocol=5)
         os.replace(tmp, p)
         old = sorted(glob.glob(os.path.join(self.dir, f"{name}-*.pkl")),
                      key=os.path.getmtime, reverse=True)
