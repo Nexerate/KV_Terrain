@@ -597,10 +597,16 @@ def downhill_profiles(
     bank_ground: Optional[np.ndarray] = None,
     starting_profiles: Optional[dict] = None,
     soften_gentle_drops: bool = True,
+    outer_ceiling: Optional[dict] = None,
 ) -> dict:
     """
     Per-segment (level, bed, level_downhill, bed_downhill), float64, keyed by
     seg_id, plus the count of segments that sat in a link cycle.
+
+    `outer_ceiling` (seg_id -> per-vertex metres, inf where unset) caps the bank
+    ceiling further: the lowest ground just outside the river's mask, so a river
+    never stands above its immediate surroundings. Applied before the running
+    minimum, so the profile stays downstream-only.
     """
     depth_by_order = depth_by_order or kvbathy.DEFAULT_RIVER_DEPTH_BY_ORDER
     bank_ground = ground if bank_ground is None else np.asarray(bank_ground)
@@ -691,6 +697,10 @@ def downhill_profiles(
         half_widths[sid] = half_w
         ceiling = (_bank_ceiling(plan, s.xy, bank_ground, wg.type, bank_half)
                    if wg is not None else np.full(g.shape, np.inf, dtype=np.float64))
+        if outer_ceiling is not None and sid in outer_ceiling:
+            oc = np.asarray(outer_ceiling[sid], dtype=np.float64)
+            if oc.shape == ceiling.shape:
+                ceiling = np.where(np.isfinite(oc), np.fmin(ceiling, oc), ceiling)
         ceilings[sid] = ceiling
         safety_floors[sid] = (
             rivernet._fill_nan_1d(rivernet._bilinear(high_ground, row, col))
@@ -992,6 +1002,7 @@ def downhill_river_bed(
     starting_profiles: Optional[dict] = None,
     soften_gentle_drops: bool = True,
     return_profiles: bool = False,
+    outer_ceiling: Optional[dict] = None,
 ) -> tuple:
     """
     Returns (lowered river level, report), and the per-segment profiles when
@@ -1007,7 +1018,7 @@ def downhill_river_bed(
         depth_scale=depth_scale, width_by_order=width_by_order,
         width_scale=width_scale, bank_ground=bank_ground,
         starting_profiles=starting_profiles,
-        soften_gentle_drops=soften_gentle_drops)
+        soften_gentle_drops=soften_gentle_drops, outer_ceiling=outer_ceiling)
     profiles = prof["profiles"]
 
     SY, SX = plan.samples_y, plan.samples_x

@@ -455,6 +455,10 @@ def run_process(
         area_idx = _area_river_samples(plan, areas, water_leaf.type)
         river_mask = river_ground_mask(plan, traced.segments, water_leaf.type,
                                        area_idx)
+        # The river may not stand above the lowest scan just outside its mask:
+        # otherwise a steepest-descent walk steps off it there.
+        outer_cap, outer_report = river_outer_ceiling(
+            plan, traced.segments, river_mask, leaf_uncarved, water_leaf.type)
         bank_ground = leaf_uncarved
         passes = riverbed.BANK_PROFILE_PASSES if downhill_bed else 1
         for bank_pass in range(passes):
@@ -467,17 +471,18 @@ def run_process(
                     bank_ground=bank_ground,
                     starting_profiles=(shaped_profiles if bank_pass else None),
                     soften_gentle_drops=(bank_pass == passes - 1),
-                    return_profiles=True)
+                    return_profiles=True, outer_ceiling=outer_cap)
                 river_surf = watersurface.apply_lake_tie_in(low_level, lake_tie)
                 del low_level
                 bed_report["bank_profile_passes"] = int(passes)
+                bed_report["outer_ceiling"] = outer_report
             leaf = leaf_uncarved.copy()
             ground_report = base_river_ground(
                 leaf, plan, traced.segments, river_mask, river_surf,
                 river_surf_measured, water_leaf.type, shaped_profiles,
                 bank_tolerance_m=bank_tol_m)
             bank_ground = leaf
-        del river_level, lake_tie, river_mask, river_surf_measured
+        del river_level, lake_tie, river_mask, river_surf_measured, outer_cap
         # Descent on the vertices' own samples of the ground as shipped.
         bed_report.update(riverbed.pixel_descent(plan, traced, leaf))
         # The ground the lakes continue under them: base ground, before any bed.
@@ -1035,6 +1040,47 @@ def river_ground_mask(plan, segments: list, water_type: np.ndarray,
         mask.ravel()[area_idx] = True
     mask &= water_type != water.TYPE_LAKE
     return mask
+
+
+def river_outer_ceiling(plan, segments: list, mask: np.ndarray, scan: np.ndarray,
+                        water_type: np.ndarray) -> tuple[dict, dict]:
+    """
+    Per open-channel vertex, the lowest scan on land one sample outside the river
+    mask within the vertex's half-width plus two cells (seg_id -> metres, inf
+    where none). The downhill profile caps its level there
+    (`riverbed.downhill_profiles`'s `outer_ceiling`).
+    """
+    from scipy.ndimage import binary_dilation, minimum_filter
+
+    from . import water
+
+    sp = float(plan.spacing_m)
+    ring = (binary_dilation(mask, structure=np.ones((3, 3), bool)) & ~mask
+            & (water_type == water.TYPE_LAND))
+    ring_scan = np.where(ring & np.isfinite(scan), scan, np.inf).astype(np.float32)
+    del ring
+    want: dict = {}
+    for s in segments:
+        if s.xy is None or s.n < 1:
+            continue
+        ri, ci = rivernet._nearest_idx(plan, s.xy)
+        rad = np.ceil(_segment_half_widths(s, sp) / sp).astype(int) + 2
+        open_v = np.ones(s.n, dtype=bool)
+        for a, b, _lid in s.lake_spans:
+            open_v[a:b + 1] = False
+        for R in np.unique(rad[open_v]):
+            sel = open_v & (rad == R)
+            want.setdefault(int(R), []).append((s.seg_id, np.flatnonzero(sel),
+                                                ri[sel], ci[sel]))
+    out = {s.seg_id: np.full(s.n, np.inf) for s in segments if s.xy is not None}
+    for R, items in sorted(want.items()):
+        low = minimum_filter(ring_scan, size=2 * R + 1, mode="constant", cval=np.inf)
+        for sid, k, r, c in items:
+            out[sid][k] = low[r, c]
+        del low
+    del ring_scan
+    caps = np.concatenate([v[np.isfinite(v)] for v in out.values()]) if out else np.zeros(0)
+    return out, {"vertices_with_outer_ground": int(caps.size)}
 
 
 def _vertex_levels(plan, segments: list, shaped_profiles: Optional[dict],
