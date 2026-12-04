@@ -263,6 +263,10 @@ def cmd_process(a):
     if not want_water:
         print("  water: OFF" + ("" if d.has_water else " (this dataset has none)"))
 
+    from . import stagecache
+    cache = stagecache.StageCache(
+        None if a.no_stage_cache else os.path.join(d.root, "stage-cache"),
+        [k for k, _, _ in kvprocess.STAGES], rerun_from=a.rerun_from)
     res = kvprocess.process_dataset(
         d, a.out,
         tile_cells=tile_cells,
@@ -271,9 +275,13 @@ def cmd_process(a):
         include_water=want_water,
         water_opts=_water_opts(a) if want_water else None,
         progress=_bar("process"),
+        stage_cache=cache,
     )
     print()
     _report_export(a, res, want_water)
+    if cache.report:
+        print("  stage cache: " + ", ".join(f"{k} {v}" for k, v in cache.report.items())
+              + (f" ({cache.dir})" if cache.dir else ""))
     if res.stage_seconds:
         slowest = sorted(res.stage_seconds.items(), key=lambda kv: -kv[1])[:4]
         print("\n  stage timings (slowest first): "
@@ -994,6 +1002,12 @@ def main(argv=None):
                          "`kvterrain datasets --verbose`.")
     pr.add_argument("--no-water", action="store_true", dest="no_water",
                     help="ignore the dataset's water vectors and build height only")
+    pr.add_argument("--no-stage-cache", action="store_true", dest="no_stage_cache",
+                    help="compute every stage and save nothing in the dataset's "
+                         "stage-cache/ folder")
+    pr.add_argument("--rerun-from", default=None, dest="rerun_from",
+                    help="recompute this stage and every one after it even when "
+                         "the cache holds them (a stage name from the timings)")
     _add_process_args(pr)
     pr.set_defaults(func=cmd_process)
 

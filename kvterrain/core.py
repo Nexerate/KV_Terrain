@@ -730,6 +730,7 @@ def run_export(
     progress: Optional[Callable[[int, int, str], None]] = None,
     include_water: bool = False,
     water_opts: Optional[dict] = None,
+    stage_cache=None,
 ) -> PackResult:
     """
     One-shot fetch + process: the original single-pass build, kept intact.
@@ -796,4 +797,5 @@ def run_export(
         include_water=include_water,
         water_opts=water_opts,
         progress=_proc_progress,
+        stage_cache=stage_cache,
     )
