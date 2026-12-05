@@ -72,36 +72,12 @@ from . import bathymetry as kvbathy
 from . import core
 from . import rivernet
 from . import water as kvwater
-
-
-def _topological_order(segments: list) -> tuple[list, int]:
-    """Upstream-first order over downstream links. Segments caught in a cycle are
-    appended in id order afterwards; the count is returned so it gets reported."""
-    by_id = {s.seg_id: s for s in segments}
-    indeg = {s.seg_id: 0 for s in segments}
-    for s in segments:
-        if s.downstream is not None and s.downstream in indeg:
-            indeg[s.downstream] += 1
-    ready = [sid for sid in sorted(indeg) if indeg[sid] == 0]
-    order: list = []
-    head = 0
-    while head < len(ready):
-        sid = ready[head]
-        head += 1
-        order.append(sid)
-        d = by_id[sid].downstream
-        if d is not None and d in indeg:
-            indeg[d] -= 1
-            if indeg[d] == 0:
-                ready.append(d)
-    placed = set(order)
-    cyclic = [s.seg_id for s in segments if s.seg_id not in placed]
-    return order + cyclic, len(cyclic)
+from .rivergeom import (MASK_EDGE_DIAGONAL_CELLS, _topological_order,  # noqa: F401
+                        _vertex_normals)
 
 
 CONFLUENCE_MAX_GRADE = 0.30
 GRADE_TAPER_VERTICES = 4
-MASK_EDGE_DIAGONAL_CELLS = 0.70711
 BANK_PROFILE_PASSES = 2
 BANK_EXCESS_CORRECTION_M = 0.5
 GENTLE_FALL_MAX_GRADE = 0.30
@@ -131,28 +107,6 @@ def _segment_half_width(order: int, spacing_m: float, width_by_order: Optional[d
             width_m > 0 else kvwater.order_to_width_m(order, table, width_scale))
     return max(0.5 * full,
                0.5 * float(spacing_m))
-
-
-def _vertex_normals(xy: np.ndarray) -> np.ndarray:
-    """Unit normals from the chord spanning each vertex's two neighbours."""
-    p = np.asarray(xy, dtype=np.float64)
-    n = p.shape[0]
-    out = np.empty_like(p)
-    if n == 0:
-        return out
-    if n == 1:
-        out[0] = (0.0, 1.0)
-        return out
-    a = np.maximum(np.arange(n) - 1, 0)
-    b = np.minimum(np.arange(n) + 1, n - 1)
-    t = p[b] - p[a]
-    length = np.hypot(t[:, 0], t[:, 1])
-    good = length > 1e-9
-    t[good] /= length[good, None]
-    t[~good] = (1.0, 0.0)
-    out[:, 0] = -t[:, 1]
-    out[:, 1] = t[:, 0]
-    return out
 
 
 def _dry_bilinear(plan: core.GridPlan, ground: np.ndarray, water_type: np.ndarray,

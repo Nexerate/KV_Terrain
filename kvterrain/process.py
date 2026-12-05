@@ -56,9 +56,27 @@ from typing import Callable, Optional
 
 import numpy as np
 
-from . import areabeds, bathymetry, core, rivernet
+from . import areabeds, bathymetry, core, rivernet, stagecache
 
 Progress = Callable[[float, str], None]
+
+# The cached front of the pipeline: its stages, and the modules its code calls
+# (followed through their imports by stagecache).
+FRONT_STAGES = ("rasterise", "void_repair", "shore_snap", "lake_levels",
+                "river_bed", "river_surface")
+FRONT_MODULES = ("water", "bathymetry", "watersurface", "rivernet", "shoreline",
+                 "riverwidth", "thalweg", "riverbranch", "core")
+
+
+def _front_source() -> str:
+    """This module's own part of the front: the block between its markers and
+    the module-level helpers it calls."""
+    import inspect
+    text = open(__file__, encoding="utf-8").read()
+    a = text.index("# ---- the FRONT: rasterise")
+    b = text.index("# ---- end of the FRONT ----")
+    return "\n".join([text[a:b], inspect.getsource(_mouth_band),
+                      inspect.getsource(_segment_half_widths)])
 
 # (key, label, share of the bar). Shares are rough wall-clock weights measured on
 # a 20x20 km / 5 m block; they only need to be right enough that the bar does not
@@ -145,9 +163,14 @@ def run_process(
     include_water: bool = False,
     water_opts: Optional[dict] = None,
     progress: Optional[Progress] = None,
+    stage_cache=None,
 ) -> core.PackResult:
     """
     Build the export in `out_dir` from an already-fetched height lattice.
+
+    `stage_cache` (a `stagecache.StageCache`) reuses the front of the pipeline,
+    rasterise through river_surface, when its code, options and inputs are
+    unchanged. None computes everything.
 
     `heights` is the raw assembled lattice — float32, NaN for nodata, north-up,
     shaped `(plan.samples_y, plan.samples_x)`. It is COPIED before anything else:
@@ -214,6 +237,7 @@ def run_process(
 
     if include_water:
         opts = dict(water_opts or {})
+        front_opts = {k: v for k, v in opts.items() if k not in ("features", "fetcher")}
         # `features`/`fetcher` are fetch-stage concerns that older callers passed
         # through this dict. Accept `features` as an override, drop `fetcher`:
         # this stage never goes to the network.
@@ -316,127 +340,163 @@ def run_process(
                 raster_opts[k] = opts.pop(k)
         opts.pop("include_main_rivers", None)
 
-        stages.begin("rasterise")
-        water_leaf = water.rasterize_water(
-            plan, features, fill_lake_holes=fill_lake_holes, **raster_opts)
-        lake_count = len(water_leaf.lake_table)
+        # ---- the FRONT: rasterise .. river_surface, cached (see stagecache) ----
+        # Everything up to the river levels depends only on the inputs, the
+        # options and the code below plus the modules it calls; a run that
+        # changes none of those reuses the saved state instead of recomputing.
+        def _front(leaf):
+            shores = None
+            stages.begin("rasterise")
+            water_leaf = water.rasterize_water(
+                plan, features, fill_lake_holes=fill_lake_holes, **raster_opts)
+            lake_count = len(water_leaf.lake_table)
 
-        # 1. VOID REPAIR, before anything reads the bed. Kartverket returns a void
-        #    lake interior as a finite 0/sentinel rather than NaN, so an isfinite
-        #    test misses it entirely. Left in place it becomes the export's
-        #    height_min and the shore ring keeps a fake pit right at the waterline.
-        #    The carve below hides interior voids as a side effect but cannot reach
-        #    the ring outside the polygon, and does nothing for lakes with neither
-        #    an NVE hoyde nor a usable shoreline. See bathymetry's module docstring.
-        stages.begin("void_repair")
-        leaf = bathymetry.fill_lake_surface(leaf, water_leaf.type)
+            # 1. VOID REPAIR, before anything reads the bed. Kartverket returns a void
+            #    lake interior as a finite 0/sentinel rather than NaN, so an isfinite
+            #    test misses it entirely. Left in place it becomes the export's
+            #    height_min and the shore ring keeps a fake pit right at the waterline.
+            #    The carve below hides interior voids as a side effect but cannot reach
+            #    the ring outside the polygon, and does nothing for lakes with neither
+            #    an NVE hoyde nor a usable shoreline. See bathymetry's module docstring.
+            stages.begin("void_repair")
+            leaf = bathymetry.fill_lake_surface(leaf, water_leaf.type)
 
-        # 1a2. SNAP each lake to its own flat water surface in the DTM. The NVE
-        #      outline and the LiDAR block are independent products, so a one- or
-        #      two-texel ring of the lake's own water plane falls outside the
-        #      polygon and would render as a raised rim tracing the true shoreline
-        #      just outside the water. See snap_lakes_to_flat_water.
-        stages.begin("shore_snap")
-        snap_report = water.snap_lakes_to_flat_water(
-            water_leaf, leaf, max_px=lake_snap_px)
+            # 1a2. SNAP each lake to its own flat water surface in the DTM. The NVE
+            #      outline and the LiDAR block are independent products, so a one- or
+            #      two-texel ring of the lake's own water plane falls outside the
+            #      polygon and would render as a raised rim tracing the true shoreline
+            #      just outside the water. See snap_lakes_to_flat_water.
+            stages.begin("shore_snap")
+            snap_report = water.snap_lakes_to_flat_water(
+                water_leaf, leaf, max_px=lake_snap_px)
 
-        # 1b. SNAPSHOT the repaired bed before ANY carve. Two consumers need it:
-        #     the lake level estimator (which must read the LiDAR water surface,
-        #     not a bowl we dug) and the river water level, whose whole model is
-        #     "the water sits at the lowest ground the channel has here".
-        leaf_uncarved = leaf.copy()
+            # 1b. SNAPSHOT the repaired bed before ANY carve. Two consumers need it:
+            #     the lake level estimator (which must read the LiDAR water surface,
+            #     not a bowl we dug) and the river water level, whose whole model is
+            #     "the water sits at the lowest ground the channel has here".
+            leaf_uncarved = leaf.copy()
 
-        # 1c. RESOLVE EVERY LAKE'S LEVEL, once, before anything reads one. NVE
-        #     `hoyde` VERBATIM where NVE publishes one — it is the authored level
-        #     and the DTM does not get a vote on it. Only for a lake without one is
-        #     a level read off the (now repaired, still uncarved) DTM inside the
-        #     polygon, and that estimate is capped by the ground ringing the lake.
-        #     Everything downstream — the carve, the surface raster, the river
-        #     tie-in, lakes.json — goes through WaterGrid.lake_level, so they cannot
-        #     drift apart.
-        stages.begin("lake_levels")
-        level_report = water.apply_estimated_levels(
-            water_leaf, leaf_uncarved, enabled=estimate_lake_levels,
-            island=water_leaf.lake_island, perimeter_cap=perimeter_cap,
-            max_above_shore_m=max_above_shore, max_below_scan_m=max_below_scan,
-            max_above_scan_m=max_above_scan, twin_max_scan_diff_m=twin_scan)
-        lake_surf = water_leaf.lake_surface_moh()
-
-        # 1d. THE SHORELINE: the scan decides where the water ends. Lake samples the
-        #     scan puts above the level become land (or islands); only the scanned
-        #     water plane gets a modelled bed. Terrain model only, and before the
-        #     rivers, so everything downstream sees the lake as it will ship.
-        if lake_bed_model == lakebed.MODEL_TERRAIN:
-            shores = shoreline.split_shores(water_leaf, leaf_uncarved,
-                                            spacing_m=plan.spacing_m,
-                                            params=shore_params)
+            # 1c. RESOLVE EVERY LAKE'S LEVEL, once, before anything reads one. NVE
+            #     `hoyde` VERBATIM where NVE publishes one — it is the authored level
+            #     and the DTM does not get a vote on it. Only for a lake without one is
+            #     a level read off the (now repaired, still uncarved) DTM inside the
+            #     polygon, and that estimate is capped by the ground ringing the lake.
+            #     Everything downstream — the carve, the surface raster, the river
+            #     tie-in, lakes.json — goes through WaterGrid.lake_level, so they cannot
+            #     drift apart.
+            stages.begin("lake_levels")
+            level_report = water.apply_estimated_levels(
+                water_leaf, leaf_uncarved, enabled=estimate_lake_levels,
+                island=water_leaf.lake_island, perimeter_cap=perimeter_cap,
+                max_above_shore_m=max_above_shore, max_below_scan_m=max_below_scan,
+                max_above_scan_m=max_above_scan, twin_max_scan_diff_m=twin_scan)
             lake_surf = water_leaf.lake_surface_moh()
 
-        # 2. TRACE the polylines, attach modelled mean-annual discharge to the
-        #    authored graph, and re-rasterise ONLY the rivers at w=f(Q). Lakes,
-        #    their snapped shores, ids, levels and island mask stay untouched.
-        stages.begin("river_bed")
-        traced = rivernet.trace_river_network(
-            plan, features, water_leaf, leaf_uncarved,
-            vertex_stride_m=vertex_stride_m, progress=stages.within)
-        hydrology_report = rivernet.assign_discharge_and_width(
-            traced, effective_runoff_m_per_year=runoff_m_per_year,
-            width_scale=raster_opts.get("width_scale", 1.0),
-            depth_from_q=(river_depth_model == "discharge"))
-        # 2'. The VISUAL width per vertex: N50's river areas and width classes where
-        #     the dataset has them, the modelled width elsewhere (see riverwidth).
-        #     The hydraulic width stays on the segment for rivers.bin.
-        centres: dict = {}
-        vertex_w, width_report = riverwidth.vertex_widths(
-            traced.segments, n50_layer, params=width_params, centres=centres)
-        for s in traced.segments:
-            s.vertex_width_m = vertex_w.get(s.seg_id)
-        # 2''. Each stream onto the channel the scan shows: NVE's lines are N50's,
-        #      often a valley side away from the bottom (see thalweg). Everything
-        #      below — raster, level, profiles, rivers.bin — follows the moved lines.
-        thalweg_report = thalweg.snap_segments(
-            plan, traced.segments, leaf_uncarved, water_leaf, params=snap_params,
-            centres=centres)
-        # 2'''. No width stamped around a line may spill past its N50 area.
-        areas = riverwidth.water_areas(n50_layer) if width_params.enabled else None
-        width_report["fit_to_areas"] = riverwidth.fit_to_areas(
-            traced.segments, areas, margin_m=plan.spacing_m)
-        # 2iv. The side channels: arms and delta mouths N50 maps that no line runs
-        #      through (see riverbranch). Each is a segment of its own from here
-        #      on, raster, carve and rivers.bin alike.
-        width_report["side_channels"] = (riverbranch.add_side_channels(
-            plan, traced, areas, water_leaf,
-            width_scale=raster_opts.get("width_scale", 1.0),
-            depth_from_q=(river_depth_model == "discharge"))
-            if side_channels and areas is not None else {"enabled": False})
-        water.rerasterize_rivers(plan, water_leaf, traced.segments,
-                                 clip_water=(areas.buffer(plan.spacing_m)
-                                             if areas is not None else None))
+            # 1d. THE SHORELINE: the scan decides where the water ends. Lake samples the
+            #     scan puts above the level become land (or islands); only the scanned
+            #     water plane gets a modelled bed. Terrain model only, and before the
+            #     rivers, so everything downstream sees the lake as it will ship.
+            if lake_bed_model == lakebed.MODEL_TERRAIN:
+                shores = shoreline.split_shores(water_leaf, leaf_uncarved,
+                                                spacing_m=plan.spacing_m,
+                                                params=shore_params)
+                lake_surf = water_leaf.lake_surface_moh()
 
-        # 2a. THE RIVER WATER LEVEL, from the uncarved ground: the lowest ground
-        #    across each channel, levelled over that channel's own width, then
-        #    raised (never lowered) to a lake's surface where the two meet. This
-        #    has to come BEFORE the carve, because the carve stops at the waterline
-        #    this defines — otherwise the trench is cut wherever the rasterised
-        #    buffer went, cliff faces included.
-        stages.begin("river_surface")
-        river_level = watersurface.river_surface_moh(
-            plan, features, water_leaf, leaf_uncarved,
-            width_by_order=raster_opts.get("width_by_order"),
-            width_scale=raster_opts.get("width_scale", 1.0),
-            bank_tolerance_m=bank_tol_m,
-            centrelines=([s.xy for s in traced.segments]
-                         if snap_params.enabled or centres else None))
-        # The raise-only tie-in, and later the ground raise that keeps a lake's
-        # spill at its level, act only in a river's own inlet or outlet band: a
-        # river that merely passes a lake is not tied to it.
-        mouth_band = _mouth_band(plan, traced.segments, water_leaf)
-        lake_tie = watersurface.lake_tie_in(water_leaf, lake_surf,
-                                            mouth_band=mouth_band)
-        # The level as it was before any downhill enforcement. The carve's bank
-        # taper measures against THIS, so lowering a level cannot switch the
-        # carve off under it.
-        river_surf_measured = watersurface.apply_lake_tie_in(river_level, lake_tie)
+            # 2. TRACE the polylines, attach modelled mean-annual discharge to the
+            #    authored graph, and re-rasterise ONLY the rivers at w=f(Q). Lakes,
+            #    their snapped shores, ids, levels and island mask stay untouched.
+            stages.begin("river_bed")
+            traced = rivernet.trace_river_network(
+                plan, features, water_leaf, leaf_uncarved,
+                vertex_stride_m=vertex_stride_m, progress=stages.within)
+            hydrology_report = rivernet.assign_discharge_and_width(
+                traced, effective_runoff_m_per_year=runoff_m_per_year,
+                width_scale=raster_opts.get("width_scale", 1.0),
+                depth_from_q=(river_depth_model == "discharge"))
+            # 2'. The VISUAL width per vertex: N50's river areas and width classes where
+            #     the dataset has them, the modelled width elsewhere (see riverwidth).
+            #     The hydraulic width stays on the segment for rivers.bin.
+            centres: dict = {}
+            vertex_w, width_report = riverwidth.vertex_widths(
+                traced.segments, n50_layer, params=width_params, centres=centres)
+            for s in traced.segments:
+                s.vertex_width_m = vertex_w.get(s.seg_id)
+            # 2''. Each stream onto the channel the scan shows: NVE's lines are N50's,
+            #      often a valley side away from the bottom (see thalweg). Everything
+            #      below — raster, level, profiles, rivers.bin — follows the moved lines.
+            thalweg_report = thalweg.snap_segments(
+                plan, traced.segments, leaf_uncarved, water_leaf, params=snap_params,
+                centres=centres)
+            # 2'''. No width stamped around a line may spill past its N50 area.
+            areas = riverwidth.water_areas(n50_layer) if width_params.enabled else None
+            width_report["fit_to_areas"] = riverwidth.fit_to_areas(
+                traced.segments, areas, margin_m=plan.spacing_m)
+            # 2iv. The side channels: arms and delta mouths N50 maps that no line runs
+            #      through (see riverbranch). Each is a segment of its own from here
+            #      on, raster, carve and rivers.bin alike.
+            width_report["side_channels"] = (riverbranch.add_side_channels(
+                plan, traced, areas, water_leaf,
+                width_scale=raster_opts.get("width_scale", 1.0),
+                depth_from_q=(river_depth_model == "discharge"))
+                if side_channels and areas is not None else {"enabled": False})
+            water.rerasterize_rivers(plan, water_leaf, traced.segments,
+                                     clip_water=(areas.buffer(plan.spacing_m)
+                                                 if areas is not None else None))
+
+            # 2a. THE RIVER WATER LEVEL, from the uncarved ground: the lowest ground
+            #    across each channel, levelled over that channel's own width, then
+            #    raised (never lowered) to a lake's surface where the two meet. This
+            #    has to come BEFORE the carve, because the carve stops at the waterline
+            #    this defines — otherwise the trench is cut wherever the rasterised
+            #    buffer went, cliff faces included.
+            stages.begin("river_surface")
+            river_level = watersurface.river_surface_moh(
+                plan, features, water_leaf, leaf_uncarved,
+                width_by_order=raster_opts.get("width_by_order"),
+                width_scale=raster_opts.get("width_scale", 1.0),
+                bank_tolerance_m=bank_tol_m,
+                centrelines=([s.xy for s in traced.segments]
+                             if snap_params.enabled or centres else None))
+            # The raise-only tie-in, and later the ground raise that keeps a lake's
+            # spill at its level, act only in a river's own inlet or outlet band: a
+            # river that merely passes a lake is not tied to it.
+            mouth_band = _mouth_band(plan, traced.segments, water_leaf)
+            lake_tie = watersurface.lake_tie_in(water_leaf, lake_surf,
+                                                mouth_band=mouth_band)
+            # The level as it was before any downhill enforcement. The carve's bank
+            # taper measures against THIS, so lowering a level cannot switch the
+            # carve off under it.
+            river_surf_measured = watersurface.apply_lake_tie_in(river_level, lake_tie)
+            return {"water_leaf": water_leaf, "lake_count": lake_count, "leaf": leaf, "snap_report": snap_report, "leaf_uncarved": leaf_uncarved, "level_report": level_report, "lake_surf": lake_surf, "shores": shores, "traced": traced, "hydrology_report": hydrology_report, "centres": centres, "vertex_w": vertex_w, "width_report": width_report, "thalweg_report": thalweg_report, "areas": areas, "river_level": river_level, "mouth_band": mouth_band, "lake_tie": lake_tie, "river_surf_measured": river_surf_measured}
+
+        stages.begin("stage_cache")
+        front_key = stagecache.key(
+            stagecache.code_hash(FRONT_MODULES, extra=[_front_source()],
+                                 exclude=("process",)),
+            config={"opts": front_opts, "nodata_fill_m": nodata_fill_m,
+                    "source_kind": source_kind, "plan": plan},
+            inputs=[heights, features, survey_layers, n50_layer])
+        cache = stage_cache or stagecache.StageCache(None, [k for k, _, _ in STAGES])
+        # Arrays the front rebuilds in a second or two from what is kept are
+        # not saved: each is dropped only when its rebuild matches it exactly.
+        rebuild = {
+            "leaf": lambda st: st["leaf_uncarved"].copy(),
+            "lake_surf": lambda st: st["water_leaf"].lake_surface_moh(),
+            "river_surf_measured": lambda st: watersurface.apply_lake_tie_in(
+                st["river_level"], st["lake_tie"]),
+            "mouth_band": lambda st: _mouth_band(plan, st["traced"].segments,
+                                                 st["water_leaf"]),
+        }
+        front = cache.load("front", front_key, FRONT_STAGES)
+        if front is None:
+            front = _front(leaf)
+            cache.save("front", front_key, front, rebuild=rebuild)
+        else:
+            stagecache.restore(front, rebuild)
+        (water_leaf, lake_count, leaf, snap_report, leaf_uncarved, level_report, lake_surf, shores, traced, hydrology_report, centres, vertex_w, width_report, thalweg_report, areas, river_level, mouth_band, lake_tie, river_surf_measured) = (
+            front[k] for k in ("water_leaf", "lake_count", "leaf", "snap_report", "leaf_uncarved", "level_report", "lake_surf", "shores", "traced", "hydrology_report", "centres", "vertex_w", "width_report", "thalweg_report", "areas", "river_level", "mouth_band", "lake_tie", "river_surf_measured"))
+        del front
+        # ---- end of the FRONT ----
 
         shaped_profiles = None
         river_surf = river_surf_measured
@@ -1436,6 +1496,7 @@ def process_dataset(
     include_water: Optional[bool] = None,
     water_opts: Optional[dict] = None,
     progress: Optional[Progress] = None,
+    stage_cache=None,
 ) -> core.PackResult:
     """
     Process a `kvterrain.dataset.Dataset` into a finished export.
@@ -1478,6 +1539,7 @@ def process_dataset(
         include_water=include_water,
         water_opts=water_opts,
         progress=progress,
+        stage_cache=stage_cache,
     )
 
     # Record which dataset this came from, so an export can always be traced back

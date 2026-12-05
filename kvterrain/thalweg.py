@@ -46,7 +46,7 @@ import numpy as np
 from . import core
 from . import rivernet
 from . import water as kvwater
-from .riverbed import MASK_EDGE_DIAGONAL_CELLS, _topological_order, _vertex_normals
+from .rivergeom import MASK_EDGE_DIAGONAL_CELLS, _topological_order, _vertex_normals
 
 
 @dataclass
