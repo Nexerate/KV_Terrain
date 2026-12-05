@@ -879,8 +879,8 @@ def _add_process_args(p):
                    help="replace a published NVE lake level that stands more than "
                         "--lake-level-max-above-shore above the 90th percentile of "
                         "the land ringing the lake, more than "
-                        "--lake-level-max-above-scan above both its own flown water "
-                        "and the 10th percentile of that ring, or more than "
+                        "--lake-level-max-above-scan above its own flown water with "
+                        "dry land beside the polygon below it, or more than "
                         "--lake-level-max-below-scan below its own flown water, "
                         "with the DTM estimate; and give a lake without hoyde the "
                         "level of a touching NVE lake with the same flown water "
@@ -896,12 +896,13 @@ def _add_process_args(p):
                    help="metres a published lake level may stand below the lake's "
                         "own flown water (capped at its shore) before it is raised "
                         "to it; regulated reservoirs are never raised (default: 0.5)")
-    p.add_argument("--lake-level-max-above-scan", type=float, default=1.0,
+    p.add_argument("--lake-level-max-above-scan", type=float, default=0.2,
                    dest="lake_level_max_above_scan",
-                   help="metres a published lake level may stand above both the "
-                        "lake's own flown water and the 10th percentile of its "
-                        "shore ring before it is lowered to the flown water; "
-                        "regulated reservoirs are never lowered by this (default: 1)")
+                   help="metres a published lake level may stand above the lake's "
+                        "own flown water, where land beside its polygon that was "
+                        "dry when flown lies below it, before it is lowered to the "
+                        "flown water; regulated reservoirs are never lowered by "
+                        "this (default: 0.2)")
     p.add_argument("--downhill-river-bed", action=argparse.BooleanOptionalAction,
                    default=True, dest="downhill_river_bed",
                    help="shape each densified river profile below its dry banks, "

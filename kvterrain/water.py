@@ -799,15 +799,18 @@ LEVEL_CHECK_RING_PERCENTILE = 90.0
 # water sits a median 0.23 m BELOW the published level, so half a metre above it
 # is past both the whole-metre rounding and the usual offset.
 DEFAULT_LEVEL_MAX_BELOW_SCAN_M = 0.5
-# The other side of the p90 check (owner's decision, 2026-10-02): a published level
-# more than this far above BOTH the lake's own flown water and the LOW side of its
-# shore ring (LEVEL_LOW_RING_PERCENTILE) is lowered to the DTM estimate. The p90
-# check alone cannot see a lake on a slope, whose high bank keeps its p90 up: on
-# Lierne 67 of 74 lakes standing over a metre above their water and their low
-# shore never tripped it, some by 7 m. A drawn-down lake is still safe, because
-# its shore stands above its level. Regulated reservoirs are left alone.
-DEFAULT_LEVEL_MAX_ABOVE_SCAN_M = 1.0
-LEVEL_LOW_RING_PERCENTILE = 10.0
+# The other side of the p90 check: a published level that would spill the lake
+# out over its polygon is lowered to the DTM estimate. It stands more than this
+# over the lake's flown water, and at least LEVEL_OVERFLOW_MIN_SAMPLES land samples
+# beside the polygon lie below it while standing LEVEL_OVERFLOW_DRY_M over that
+# water, dry when flown. Kept, the shore seal holds such a lake on a zero-depth rim
+# with the low land behind it filled to the same level, a second shore. NVE's
+# whole-metre hoyde explains most of these (Norefjell: 170 lakes over 0.2 m above
+# their water with low land beside them). A drawn-down lake is safe, because its
+# shore stands above its level; regulated reservoirs are left alone.
+DEFAULT_LEVEL_MAX_ABOVE_SCAN_M = 0.2
+LEVEL_OVERFLOW_DRY_M = 0.1
+LEVEL_OVERFLOW_MIN_SAMPLES = 5
 # A lake NVE gives no level for that touches an NVE lake whose flown water is the
 # same surface (within this) takes that lake's published level: they are one
 # body of water split into two polygons, and the estimate would leave a step of
@@ -920,6 +923,27 @@ def snap_lakes_to_flat_water(wg: WaterGrid, height_repaired: np.ndarray, *,
 # THOSE.
 
 
+def _land_beside_lakes(wg: WaterGrid, height: np.ndarray) -> dict:
+    """{lake id -> heights of the land samples 8-connected to that lake}."""
+    from scipy.ndimage import distance_transform_edt
+
+    is_lake = wg.type == TYPE_LAKE
+    if not is_lake.any():
+        return {}
+    dist, ind = distance_transform_edt(~is_lake, return_distances=True,
+                                       return_indices=True)
+    near = np.asarray(wg.lake_id)[ind[0], ind[1]]
+    ring = ((wg.type == TYPE_LAND) & (dist < 1.5) & (near > 0)
+            & np.isfinite(height))
+    rid = near[ring]
+    rh = np.asarray(height)[ring].astype(np.float64)
+    order = np.argsort(rid, kind="stable")
+    rid, rh = rid[order], rh[order]
+    uniq, starts = np.unique(rid, return_index=True)
+    ends = np.append(starts[1:], rid.size)
+    return {int(u): rh[a:b] for u, a, b in zip(uniq, starts, ends)}
+
+
 def touching_lakes(lake_id: np.ndarray) -> set:
     """{(a, b), a < b}: pairs of lake ids with 8-connected samples side by side."""
     ids = np.asarray(lake_id)
@@ -984,13 +1008,13 @@ def apply_estimated_levels(wg: WaterGrid, height_repaired: np.ndarray, *,
     drawn-down reservoir is not caught by this, because its shore rises above its
     real level: the 12 largest Lierne lakes all sit at or below their ring.
 
-    The same lowering also applies (`max_above_scan_m`, 1 m by default; None
-    disables it) to a `hoyde` more than that above BOTH the DTM estimate (before the
-    perimeter cap) and the
-    10th percentile of the same ring: water standing over its own flown surface
-    and over the low side of its shore. The p90 test cannot see a lake on a slope,
-    whose high bank holds the p90 up. A drawn-down lake has its shore above its
-    level, so it still passes; regulated reservoirs are skipped.
+    The same lowering also applies (`max_above_scan_m`, 0.2 m by default; None
+    disables it) to a `hoyde` more than that above the DTM estimate (before the
+    perimeter cap) that would spill the lake over its polygon: at least
+    LEVEL_OVERFLOW_MIN_SAMPLES land samples beside the polygon lie below it, dry
+    when flown. The p90 test cannot see a lake on a slope, whose high bank holds
+    the p90 up. A drawn-down lake has its shore above its level, so it still
+    passes; regulated reservoirs are skipped.
 
     The mirror exception (`max_below_scan_m`, 0.5 m by default; None disables it): a
     `hoyde` more than that BELOW the same DTM estimate, capped at the shore ring as
@@ -1074,25 +1098,21 @@ def apply_estimated_levels(wg: WaterGrid, height_repaired: np.ndarray, *,
                               "lowered_m": round(float(h) - v, 3)})
 
     if max_above_scan_m is not None and table:
-        low_ring = bathymetry.perimeter_levels(
-            height_repaired, wg.lake_id, wg.type,
-            percentile=LEVEL_LOW_RING_PERCENTILE)
+        beside_all = _land_beside_lakes(wg, height_repaired)
         for lid, info in table.items():
             h = info.get("hoyde_moh")
-            r = low_ring.get(lid)
+            beside = beside_all.get(lid)
             if (h is None or info.get("level_source") != LEVEL_SOURCE_NVE
-                    or info.get("regulated") or r is None or not np.isfinite(r)):
-                continue
-            if float(h) <= float(r) + float(max_above_scan_m):
+                    or info.get("regulated") or beside is None):
                 continue
             est, cap = est_and_cap()
             v = est.get(lid)
             if v is None or not np.isfinite(v):
                 continue
-            # Tested against the flown water itself: the shore cap below can sit
-            # under it on a small lake, and must not be what makes a level that
-            # matches its own water look too high.
             if float(h) <= float(v) + float(max_above_scan_m):
+                continue
+            spills = (beside < float(h)) & (beside > float(v) + LEVEL_OVERFLOW_DRY_M)
+            if int(spills.sum()) < LEVEL_OVERFLOW_MIN_SAMPLES:
                 continue
             c = cap.get(lid)
             if c is not None and np.isfinite(c) and float(c) < float(v):
@@ -1102,8 +1122,8 @@ def apply_estimated_levels(wg: WaterGrid, height_repaired: np.ndarray, *,
             info["level_source"] = LEVEL_SOURCE_CORRECTED
             corrected.append({"lake_id": int(lid), "vatn_lnr": info.get("lopenr"),
                               "navn": info.get("navn"), "hoyde_moh": float(h),
-                              "test": "above_scan_and_shore_p10",
-                              "ring_p10_m": round(float(r), 3),
+                              "test": "overflows_polygon",
+                              "land_below_level": int(spills.sum()),
                               "level_m": round(v, 3),
                               "lowered_m": round(float(h) - v, 3)})
 
@@ -1192,13 +1212,15 @@ def apply_estimated_levels(wg: WaterGrid, height_repaired: np.ndarray, *,
             "max_above_shore_m": max_above_shore_m,
             "ring_percentile": LEVEL_CHECK_RING_PERCENTILE,
             "max_above_scan_m": max_above_scan_m,
-            "low_ring_percentile": LEVEL_LOW_RING_PERCENTILE,
+            "overflow_dry_m": LEVEL_OVERFLOW_DRY_M,
+            "overflow_min_samples": LEVEL_OVERFLOW_MIN_SAMPLES,
             "rule": "a published hoyde more than max_above_shore_m above "
                     "ring_percentile of the land ring just outside the polygon "
                     "(test above_shore_p90), or, on an unregulated lake, more than "
-                    "max_above_scan_m above both the DTM estimate and "
-                    "low_ring_percentile of that ring (test "
-                    "above_scan_and_shore_p10), is replaced by the DTM estimate "
+                    "max_above_scan_m above the DTM estimate with at least "
+                    "overflow_min_samples land samples beside the polygon below "
+                    "it and more than overflow_dry_m above the estimate (test "
+                    "overflows_polygon), is replaced by the DTM estimate "
                     "(perimeter cap included), never raised; hoyde_moh keeps the "
                     "published value",
             "lakes": sorted(corrected, key=lambda c: -c["lowered_m"]),
