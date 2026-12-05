@@ -68,15 +68,12 @@ level:
     real share of the lake drains into (`hollow_min_*`). Below that rim the hollow
     would be a basin of its own and the lake would split in the hierarchy;
   * the river's surface over the riffle is the lake's level (`raised_out`, which
-    process.py writes into the surface raster and the polylines), so the head is
-    exactly level - crest.
+    process.py writes into the surface raster and the polylines).
 
 An outlet keeps its sill where there is no room for a riffle (crest within
 `min_riffle_m` of the level), or where the banks beside the riffle stand lower
 than it would have to — a lake whose authored level stands well above its scanned
-water, whose outlet valley the lake would otherwise run round it into. The lake matching in the water audit (and the runtime's) floods a
-lake's candidate node to spill + head, not the bare spill: a lake shallower than
-its outlet river stands wholly above its riffle and would otherwise match nothing.
+water, whose outlet valley the lake would otherwise run round it into.
 
 Measured on Lierne (2026-09-30), median lake depth along the river's line at
 0/5/10/15/20 m past the mouth: inflows 0/0/1.0/1.4/1.7 m before, 1.5/1.6/2.0/2.4/
@@ -175,19 +172,20 @@ def _densify(xy: np.ndarray, step: float) -> tuple[np.ndarray, np.ndarray]:
     return np.stack([np.interp(t, s, xy[:, 0]), np.interp(t, s, xy[:, 1])], 1), t
 
 
-def find_mouths(plan, segments, bed: np.ndarray, lake_surface: np.ndarray, *,
+def find_mouths(plan, segments, vertex_bed: dict, lake_surface: np.ndarray, *,
                 spacing_m: float, depth_by_order: Optional[dict] = None,
                 depth_scale: float = 1.0) -> list:
     """
     Every inflow and outflow of the traced network, with the river channel's depth
     and half-width at the mouth.
 
-    `segments` are `rivernet.RiverSegment`s with their `lake_spans` found; `bed` is
-    the river-carved, lake-UNCARVED terrain, so the depth read off the last few
-    river vertices is the trench the river carve actually cut. That depth is
-    capped at the channel's modelled depth for its order: the downhill river bed
-    occasionally trenches a brook many metres into a plateau, and a mouth must
-    not carry that on across a lake.
+    `segments` are `rivernet.RiverSegment`s with their `lake_spans` found;
+    `vertex_bed` maps a segment id to its bed per vertex: the shaped profile's
+    level (over base ground, so no higher than the ground there) less the
+    channel's depth, the bed the runtime cuts. The depth read off the last few
+    river vertices is capped at the channel's modelled depth for its order: the
+    downhill profile occasionally holds a brook's level metres under a plateau,
+    and a mouth must not carry that on across a lake.
     """
     from . import bathymetry, rivernet
 
@@ -200,6 +198,9 @@ def find_mouths(plan, segments, bed: np.ndarray, lake_surface: np.ndarray, *,
         xy = s.xy
         n = xy.shape[0]
         ri, ci = rivernet._nearest_idx(plan, xy)
+        vbed = vertex_bed.get(s.seg_id)
+        if vbed is None or len(vbed) != n:
+            continue
         for a, b, lid in s.lake_spans:
             lvl = lake_surface[ri[a:b + 1], ci[a:b + 1]]
             lvl = lvl[np.isfinite(lvl)]
@@ -214,7 +215,7 @@ def find_mouths(plan, segments, bed: np.ndarray, lake_surface: np.ndarray, *,
                 half_w = 0.5 * float(vw[m - step] if vw is not None and len(vw) == n
                                      else (s.width_m or spacing_m))
                 river = [m - step * k for k in (1, 2, 3) if 0 <= m - step * k < n]
-                d = level - bed[ri[river], ci[river]]
+                d = level - np.asarray(vbed, dtype=np.float64)[river]
                 d = d[np.isfinite(d)]
                 order_depth = bathymetry.segment_depth(s, table, depth_scale)
                 capped = False

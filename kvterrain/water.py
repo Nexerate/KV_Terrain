@@ -10,7 +10,7 @@ The result is an in-memory `WaterGrid` (per-pixel `type`, river `weight`, and
 `lake_id` + `lake_table`) that downstream passes consume:
 
   * `bathymetry.carve_lake_beds`  reads `type` to carve lake bowls,
-  * `bathymetry.carve_river_beds` reads `type` + `weight` to carve channels, and
+  * `bathymetry.river_cross_section_depth` reads `type` + `weight` for channel depth,
   * `watersurface`                reads `type` and
                                   `lake_surface_moh()` to build the per-pixel
                                   `.wsurf` water-surface field that is actually
@@ -266,7 +266,7 @@ class WaterGrid:
     """North-up assembled masks, shape (SY, SX) each; lake_table maps id->info.
 
     `weight` is the per-pixel river stream order (clamped 1..255; 0 off-river),
-    which `bathymetry.carve_river_beds` reads to size the channel trench — and
+    which `bathymetry.river_cross_section_depth` reads to size the channel — and
     which `watersurface` no longer needs, now that a river's surface is simply the
     ground above that trench. The old `flow` bearing byte was dropped together with
     the `.water` tile it served.

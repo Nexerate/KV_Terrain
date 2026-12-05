@@ -654,9 +654,9 @@ Where the surface comes from:
   sample's own ground, which would paint water onto whatever the rasterised buffer
   covers and send a thin film climbing every cliff a channel runs past. A sample
   more than `--river-bank-tolerance` (default 2 m) above that level is a bank: it
-  is neither carved nor flooded, so the waterline lands where the ground crosses
-  the level rather than where the buffer ends. The water column itself comes from a
-  **trench carved under the river** (see below). Where a channel meets a lake the
+  is not flooded, so the waterline lands where the ground crosses the level rather
+  than where the buffer ends. The water column itself comes from the **trench the
+  runtime cuts under the river** (see below). Where a channel meets a lake the
   surface is **raised** to the lake's level — never lowered to it, or the last texel
   or two of river would clip to zero depth and render as a dry gap.
 
@@ -744,18 +744,23 @@ and leaves the water surface where the ground is:
   `--lake-bed ramp` restores the legacy carve: a straight ramp at
   `--lake-shore-slope` (1.0 m per m) down to `--lake-max-depth` (20 m), flat from
   there inward, sized only so the renderer reads the water as opaque.
-- **Rivers** get a trench under the channel, deepest along the middle and feathering
-  out at the banks, as deep as the river's modelled discharge says —
+- **Rivers** are not cut by the export. heights.atlas is base ground: on the
+  river mask (each centreline buffered to its width, all samples touched, plus
+  the N50 river areas) the ground is the river's level, lowered or lifted to it,
+  so base ground holds no channel shape, except where the scan stands more than
+  twice `--river-bank-tolerance` above the channel's measured water (a bank or a
+  cliff face the mask laps onto), which keeps its height. The
+  runtime cuts the trench: a line river's to rivers.bin `z` = level − depth, an
+  area river's by river_area_beds.bin, deepest along the middle and feathering
+  out at the banks (`bathymetry.river_cross_section_depth`), as deep as the
+  river's modelled discharge says —
   `2.0 · Q^0.3` m, clamped to 0.5–5 m, × `--river-depth-scale` — and as wide as its
   channel. On Lierne a headwater stream stays at the 0.5 m floor, a lake inlet or
   outlet (0.1–0.5 m³/s) is 1–1.6 m deep and the largest rivers (about 13 m³/s)
   about 4 m. The textbook `0.3 · Q^0.4` left nearly every river 0.5–0.8 m deep,
   too shallow to read through the water. `--river-depth-model order` restores the legacy
   table by stream order (1.5 m for a headwater stream to 11 m for an order-8 trunk),
-  which made a 6 m wide river 5.5 m deep. It
-  is cut in full only within `--river-bank-tolerance` of the water level and tapers
-  to nothing at twice that, so terrain that will never hold water — a bank, a cliff
-  face the buffer lapped onto — is left alone rather than notched.
+  which made a 6 m wide river 5.5 m deep.
 
   **River widths come from N50 where it has them** (`--river-n50-widths`, on by
   default; `kvterrain/riverwidth.py`, data fetched by `kvterrain/n50.py`). The
@@ -809,7 +814,7 @@ and leaves the water surface where the ground is:
   river; without it a side channel keeps its exported flow.
 
 - **Bank-capped downhill river profile** (`--downhill-river-bed`, on by default).
-  Before the river carve, each densified centreline samples the lowest dry bank
+  Before base ground is set, each densified centreline samples the lowest dry bank
   at the runtime-visible carved-strip edge and one texel beyond. That edge is
   `max(modelled half-width, half a texel) + 0.70711 texel`, matching the runtime
   stamp rather than reading inside the strip the exporter lowers. Its raw ground is capped there,
@@ -821,11 +826,9 @@ and leaves the water surface where the ground is:
   expands as a flat backwater upstream, across segment links, until it meets a
   river point already at or above lake level. The lake is authoritative there,
   so the flooded mouth may be deeper than the ordinary bank cap allows. The bed
-  target is always `surface − depth`, so every surface lowering
-  carries its trench with it. At 5 m spacing a 2–3 m stream
-  rasterises to a gappy mask, so a second pass then walks every polyline's own
-  8-connected sample path and lowers it to the running minimum of the carved bed
-  (lake samples carry the minimum but are left to the lake carve). An outlet
+  is always `level − depth`, so every level lowering carries its trench with it.
+  Base ground follows the level on the whole buffered centreline, so a 2–3 m
+  stream that rasterises to a gappy mask is still continuous. An outlet
   channel lower than a lake's inflow may therefore cut the lake's rim — accepted
   (owner's decision, 2026-09-17). On Lierne: the level and bed were lowered at
   1.45 M of 4.48 M vertices (median 0.07 m, max 59 m); rises along the polylines'
@@ -1014,8 +1017,8 @@ UTM coordinates. A summary also goes into `manifest.water_audit`.
   trench carved below the lake level) and is only counted. Geometric only until
   geometric ranking is retained for continuity even though node catchments now ship.
 
-**A node's ceiling is its spill.** The export is base ground (river trenches
-filled to their surface), so a lake's outlet is ground at its level and nothing
+**A node's ceiling is its spill.** The export is base ground (a river's ground
+is its level where the scan stands higher), so a lake's outlet is ground at its level and nothing
 extra is carried over the spill. Records are 48 bytes; earlier exports had an
 `outflow_head_m` at offset 48, which readers taking `record_bytes` from the
 header skip.
@@ -1182,8 +1185,8 @@ and offsets, so the same placement logic applies.
   onto the height grid, lake identity and levels, shoreline snap. Pulls in
   rasterio/shapely; imported lazily.
 - `kvterrain/bathymetry.py` — resolves lake levels (published `hoyde`, else the
-  LiDAR interior capped by a perimeter scan) and carves the river trench under the
-  channel, stopping at the waterline, plus the legacy straight-ramp lake carve.
+  LiDAR interior capped by a perimeter scan), the river cross-section rule the
+  runtime cuts by, and the legacy straight-ramp lake carve.
 - `kvterrain/lakebed.py` — lake beds: the terrain-continuation model, NVE surveys
   (contours, spot depths, max/mean) and world-anchored noise.
 - `kvterrain/shoreline.py` — lets the scan decide where each lake's water ends
@@ -1207,8 +1210,7 @@ and offsets, so the same placement logic applies.
   lake spans, links) and sampling as two passes, junctions, validation,
   `rivers.bin` / `lakes.json` / `junctions.json`.
 - `kvterrain/riverbed.py` — bank ceilings, symmetric profile smoothing,
-  confluence/lake tie-ins, raster spread and the downhill burn along each
-  polyline's sample path.
+  confluence/lake tie-ins and the raster spread.
 - `kvterrain/hierarchy.py` — the depression hierarchy (Numba Priority-Flood),
   the label pyramid, `hierarchy.bin` and `labels.atlas`.
 - `kvterrain/wateraudit.py` — lakes matched to nodes, river walks, unexplained
@@ -1256,12 +1258,9 @@ and offsets, so the same placement logic applies.
   a handful more tiny sliver lakes to no node than it did with the flat ramp
   (Lierne: 7 of 2 180, from 1); they were already borderline there.
 - **River descent is enforced on the terrain and in `rivers.bin`.** With
-  `--downhill-river-bed` (the default) the bed and shaped surface are carried in
-  downstream order along the graph (see [The carves](#the-carves)). The
-  `water_vector.validation.descent_*` numbers sample `z` BILINEARLY, which also
-  reads the banks beside a narrow trench, so they do not reach zero: on Lierne
-  open-channel rises went from 10.5 % to 4.5 %, and the worst from 4.8 m to 14.1 m
-  where a deepened trench sits beside its bank. With `--no-downhill-river-bed` the
+  `--downhill-river-bed` (the default) the shaped level is carried in downstream
+  order along the graph (see [The carves](#the-carves)), and `z` is that level
+  less the channel's depth. With `--no-downhill-river-bed` the
   level is the measured ground under the centreline and DTM noise makes it step
   up, as before. The downhill bed also cuts through anything a mapped channel
   crosses — a road embankment included.
@@ -1275,8 +1274,13 @@ and offsets, so the same placement logic applies.
   or above lake level. That backwater propagates across segment links and may
   stand above an ordinary bank sample: the lake is authoritative at its mouth,
   and the existing lower river bed simply makes the flooded mouth deeper. The
-  older raise-only raster tie-in remains as a guard, while lake spans themselves
-  carry the authored lake level.
+  older raise-only raster tie-in remains as a guard, only in a river's own inlet
+  or outlet band (a river that merely passes a lake keeps its level), while lake
+  spans themselves carry the authored lake level. On base ground each centreline
+  sits one height code below its own level (the rest of the river mask at the
+  level), an invisible groove that steers a steepest-descent walk along the
+  river; a line never rises downstream except on a barrier's climb, and where two
+  meet or share a sample it takes the lower.
 - **Coarse rivers fade.** A ~5 m channel in a coarse cell has its bed averaged with
   its banks, so `surface − coarse_terrain` shrinks and distant thin rivers render
   faint even though the surface field keeps the cell marked as water. Carving the

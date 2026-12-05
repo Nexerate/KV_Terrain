@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from kvterrain import bathymetry, core, hierarchy as H, riverbed, rivernet, water
+from kvterrain import bathymetry, core, hierarchy as H, process, riverbed, rivernet, water
 
 ROW = 16
 
@@ -35,35 +35,42 @@ def traced(segments):
                                   span_stats={})
 
 
-def carve(plan, ground, wg, *, downhill):
+def apply_base(plan, terrain, wg, level, measured, tn=None, prof=None):
+    """Base ground as process.py sets it on the river mask."""
+    tn = tn or traced([seg(0, range(2, 33))])
+    out = terrain.copy()
+    mask = process.river_ground_mask(plan, tn.segments, wg.type, np.zeros(0, np.intp))
+    process.base_river_ground(out, plan, tn.segments, mask, level, measured,
+                              wg.type, prof)
+    return out
+
+
+def base(plan, ground, wg, *, downhill, tn=None):
     level = np.where(wg.type == water.TYPE_RIVER, ground, np.nan).astype(np.float32)
-    if downhill:
-        tn = traced([seg(0, range(2, 33))])
-        low, target, rep = riverbed.downhill_river_bed(plan, tn, wg, ground, level)
-        assert rep["vertices_bed_lowered"] > 0
-        lv = low[ROW, 2:33]
-        lv = lv[np.isfinite(lv)]
-        assert np.all(np.diff(lv) <= 1e-4)
-        bed = bathymetry.carve_river_beds(ground, wg.type, wg.weight, plan.spacing_m,
-                                          level=level, bed_target=target)
-        riverbed.burn_downhill_paths(plan, tn, wg, bed)
-        return bed
-    return bathymetry.carve_river_beds(ground, wg.type, wg.weight, plan.spacing_m,
-                                       level=level)
+    tn = tn or traced([seg(0, range(2, 33))])
+    if not downhill:
+        return apply_base(plan, ground, wg, level, level, tn)
+    low, rep, prof = riverbed.downhill_river_bed(plan, tn, wg, ground, level,
+                                                 return_profiles=True)
+    assert rep["vertices_bed_lowered"] > 0
+    lv = low[ROW, 2:33]
+    lv = lv[np.isfinite(lv)]
+    assert np.all(np.diff(lv) <= 1e-4)
+    return apply_base(plan, ground, wg, low, level, tn, prof)
 
 
-def test_bed_never_rises_downstream():
+def test_base_ground_never_rises_downstream():
     plan, ground, wg = world()
-    before = carve(plan, ground, wg, downhill=False)[ROW, 2:33]
-    after = carve(plan, ground, wg, downhill=True)[ROW, 2:33]
+    before = base(plan, ground, wg, downhill=False)[ROW, 2:33]
+    after = base(plan, ground, wg, downhill=True)[ROW, 2:33]
     assert (np.diff(before) > 0.01).any()
     assert np.all(np.diff(after) <= 1e-4)
     assert np.all(after <= before + 1e-4)     # only ever lowers
     tn = traced([seg(0, range(2, 33))])
-    bed = carve(plan, ground, wg, downhill=True)
-    assert riverbed.pixel_descent(plan, tn, bed)["pixel_steps_rising"] == 0
     assert riverbed.pixel_descent(
-        plan, tn, carve(plan, ground, wg, downhill=False))["pixel_steps_rising"] > 0
+        plan, tn, base(plan, ground, wg, downhill=True))["pixel_steps_rising"] == 0
+    assert riverbed.pixel_descent(
+        plan, tn, base(plan, ground, wg, downhill=False))["pixel_steps_rising"] > 0
 
 
 def test_river_through_a_pit_leaves_no_pit_in_the_channel():
@@ -75,8 +82,8 @@ def test_river_through_a_pit_leaves_no_pit_in_the_channel():
         floors = h.nodes["floor_cell"][1:h.leaf_count + 1].astype(np.int64)
         return int(((floors // plan.samples_x) == ROW).sum())
 
-    assert channel_pits(carve(plan, ground, wg, downhill=False)) > 0
-    assert channel_pits(carve(plan, ground, wg, downhill=True)) == 0
+    # The ridge dams the channel on the scan; the downhill level runs through it.
+    assert channel_pits(base(plan, ground, wg, downhill=True)) == 0
 
 
 def test_minimum_carries_across_links_and_through_lake_spans():
@@ -105,24 +112,12 @@ def test_link_cycles_are_reported_not_fatal():
     assert prof["cyclic_segments"] == 2
 
 
-def test_path_burn_reaches_samples_outside_the_river_mask():
+def test_base_ground_reaches_samples_outside_the_river_raster():
     plan, ground, wg = world()
     wg.type[ROW, 10:20] = water.TYPE_LAND     # a gappy mask across the ridge
     tn = traced([seg(0, range(2, 33))])
-    bed = carve(plan, ground, wg, downhill=True)
-    assert riverbed.pixel_descent(plan, tn, bed)["pixel_steps_rising"] == 0
-
-
-def test_path_burn_carries_through_lake_spans_without_writing_them():
-    plan, ground, wg = world()
-    bed = ground.copy()
-    bed[ROW, 5] = 80.0                                  # a low sample just upstream ...
-    tn = traced([seg(0, range(2, 33), lake_spans=[(6, 9, 1)])])   # ... of a lake span
-    before = bed[ROW, 8:12].copy()
-    rep = riverbed.burn_downhill_paths(plan, tn, wg, bed)
-    assert np.array_equal(bed[ROW, 8:12], before)       # span samples untouched
-    assert rep["path_samples_lowered_river"] > 0
-    assert np.all(bed[ROW, 12:33] <= 80.0)              # the minimum carried across
+    out = base(plan, ground, wg, downhill=True, tn=tn)
+    assert riverbed.pixel_descent(plan, tn, out)["pixel_steps_rising"] == 0
 
 
 def test_shape_uses_symmetric_windows_and_restores_both_invariants():
@@ -344,17 +339,16 @@ def test_shaped_profile_is_written_directly_to_network_levels():
     assert np.allclose(net.segments[0].level, shaped)
 
 
-def test_lowered_surface_cuts_only_a_shallow_dry_band_inside_the_channel():
+def test_base_ground_is_the_shaped_level_where_the_scan_stands_higher():
     plan, ground, wg = world()
-    old_level = np.where(wg.type == water.TYPE_RIVER, 100.0, np.nan).astype(np.float32)
-    new_level = np.where(wg.type == water.TYPE_RIVER, 90.0, np.nan).astype(np.float32)
+    river = wg.type == water.TYPE_RIVER
+    old_level = np.where(river, 100.0, np.nan).astype(np.float32)
+    new_level = np.where(river, 90.0, np.nan).astype(np.float32)
     terrain = np.full_like(ground, 100.0)
     terrain[ROW, 2:6] = 91.0
-    bed = bathymetry.carve_river_beds(
-        terrain, wg.type, wg.weight, plan.spacing_m,
-        level=old_level, surface_target=new_level)
-    assert np.all(bed[ROW, 2:6] <= 90.0)
-    assert np.all(bed[ROW, 6:33] > 90.0)
+    out = apply_base(plan, terrain, wg, new_level, old_level)
+    assert np.all(out[river] == 90.0)          # no trench: the runtime cuts it
+    assert np.all(out[:ROW - 3] == 100.0) and np.all(out[ROW + 4:] == 100.0)
 
 
 def test_unmistakable_open_channel_uphill_run_is_reversed():
@@ -369,31 +363,74 @@ def test_unmistakable_open_channel_uphill_run_is_reversed():
         xy, np.array([100.0, 105.0, 110.0]), [])[1]
 
 
-def test_a_river_held_below_its_scanned_water_is_cut_to_a_trench_under_the_level():
+def test_a_river_held_below_its_scanned_water_lies_at_its_level():
     # A flight seam: the scan saw the water at 101, the shaped level holds it at
-    # 100. The scanned water is cut below 100, not left flat on it.
+    # 100. Base ground is the level, not the scanned water above it.
     plan, ground, wg = world()
     river = wg.type == water.TYPE_RIVER
     measured = np.where(river, 101.0, np.nan).astype(np.float32)
     shaped = np.where(river, 100.0, np.nan).astype(np.float32)
     terrain = np.full_like(ground, 103.0)
     terrain[river] = 101.0
-    bed = bathymetry.carve_river_beds(
-        terrain, wg.type, wg.weight, plan.spacing_m,
-        level=measured, surface_target=shaped)
-    assert np.all(bed[river] <= 100.0)
-    assert np.min(bed[river]) < 99.5
+    out = apply_base(plan, terrain, wg, shaped, measured)
+    assert np.all(out[river] == 100.0)
 
 
-def test_a_dry_bar_inside_the_river_mask_is_not_cut_to_the_waterline():
+def test_a_bank_the_river_mask_laps_onto_keeps_its_height():
     plan, ground, wg = world()
     river = wg.type == water.TYPE_RIVER
     measured = np.where(river, 100.0, np.nan).astype(np.float32)
-    terrain = np.full_like(ground, 103.0)
+    shaped = np.where(river, 99.0, np.nan).astype(np.float32)
+    terrain = np.full_like(ground, 108.0)
     terrain[river] = 100.0
-    terrain[ROW, 10:14] = 101.2                       # gravel, dry when flown
-    # No trench, so only the guard could move the bar.
-    bed = bathymetry.carve_river_beds(
-        terrain, wg.type, wg.weight, plan.spacing_m, depth_scale=0.0,
-        level=measured, surface_target=measured)
-    assert np.allclose(bed[ROW, 10:14], 101.2)
+    terrain[ROW, 10:14] = 104.5                       # more than 2 x 2 m above
+    terrain[ROW, 20:24] = 101.2                       # a bar, within it
+    out = apply_base(plan, terrain, wg, shaped, measured)
+    assert np.allclose(out[ROW, 10:14], 104.5)
+    assert np.all(out[ROW, 2:10] == 99.0) and np.all(out[ROW, 14:33] == 99.0)
+
+
+def test_guide_lines_groove_one_code_below_the_level():
+    plan, ground, wg = world()
+    sg = seg(0, range(2, 33))
+    sg.level = (100.0 - 0.1 * np.arange(2, 33)).astype(np.float32)
+    leaf = np.full_like(ground, 100.0)
+    level_row = np.full(ground.shape[1], np.nan, dtype=np.float32)
+    level_row[2:33] = sg.level
+    leaf[ROW - 1:ROW + 2, 2:33] = sg.level            # base: the level on the mask
+    code = 0.015
+    rep = process.guide_river_lines(leaf, plan, [sg], wg.type,
+                                    np.full_like(ground, np.nan), groove_m=code)
+    assert np.allclose(leaf[ROW, 2:33], sg.level - code, atol=1e-5)
+    assert np.allclose(leaf[ROW - 1, 2:33], sg.level)  # banks untouched
+    assert rep["samples_held_down_by_running_min"] == 0
+
+
+def test_a_guide_line_takes_a_lower_shared_sample_without_being_dragged_down():
+    plan, ground, wg = world()
+    trunk = seg(0, range(2, 33))
+    trunk.level = (100.0 - 0.1 * np.arange(31)).astype(np.float32)
+    other = seg(1, [12, 13], row=ROW)                 # shares two samples, lower
+    other.level = np.array([95.0, 95.0], dtype=np.float32)
+    leaf = np.full_like(ground, 100.0)
+    rep = process.guide_river_lines(leaf, plan, [trunk, other], wg.type,
+                                    np.full_like(ground, np.nan), groove_m=0.01)
+    line = leaf[ROW, 2:33]
+    assert np.allclose(line[10:12], 95.0 - 0.01)      # the meeting samples
+    assert np.allclose(line[12:], trunk.level[12:] - 0.01)   # then its own level
+    assert rep["samples_taking_a_lower_meeting_path"] == 2
+
+
+def test_outer_ceiling_reads_across_the_channel_not_ahead():
+    plan, ground, wg = world()                # falls 0.5 m per column downstream
+    tn = traced([seg(0, range(2, 31))])
+    mask = process.river_ground_mask(plan, tn.segments, wg.type, np.zeros(0, np.intp))
+    scan = ground + 2.0                       # banks 2 m above the valley line
+    rows = np.flatnonzero(mask[:, 15])
+    scan[rows.max() + 1, 15] = 0.0            # one low sample beside vertex 13
+    cap, _ = process.river_outer_ceiling(plan, tn.segments, mask, scan, wg.type)
+    c = cap[0]
+    assert c[13] == 0.0
+    others = np.delete(np.arange(29), 13)
+    # Elsewhere the cap is the bank beside the vertex, not ground downstream.
+    assert np.allclose(c[others[2:-2]], ground[ROW, 2:31][others[2:-2]] + 2.0)

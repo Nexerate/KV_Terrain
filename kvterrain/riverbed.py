@@ -2,8 +2,8 @@
 kvterrain.riverbed
 ==================
 
-The DOWNHILL-ONLY river bed: enforce, before the river carve, that neither a
-river's bed nor its water level ever rises going downstream.
+The DOWNHILL-ONLY river profile: enforce that neither a river's bed nor its water
+level ever rises going downstream.
 
 WHY THIS MOVED HERE
 -------------------
@@ -49,40 +49,22 @@ until it meets a river point already at or above lake level. This may put the
 surface above a local bank sample, deliberately: at an inlet the lake is the
 authority, and a deeper flooded mouth is preferable to a hidden lake edge.
 
-Back on the grid, the per-vertex minimums are spread sideways over the channel
+Back on the grid, the per-vertex levels are spread sideways over the channel
 exactly as `watersurface.channel_level` spreads the level: nearest source sample,
-guarded by the modelled half-width. Then
+guarded by the modelled half-width. The old raise-only lake tie-in remains as a
+raster guard after the vertex-level inlet grade.
 
-    river level  <- min(river level, downhill level)
-    bed target   <- downhill bed, where it is below today's trench floor
-
-and `bathymetry.carve_river_beds` lowers each sample TOWARD that target, weighted
-by the usual cross-section and bank taper, never below it. (Cutting an extra
-depth from each sample's own ground instead overshoots on every sample lower
-than its channel level and leaves a pit beside the channel; on Lierne that was
-9 172 pits of 0.5 m or more.) The old raise-only lake tie-in remains as a raster
-guard after the vertex-level inlet grade.
-
-That handles the channel's WIDTH, but not its continuity. At 5 m spacing a
-2-3 m stream rasterises to a gappy mask or none at all, so on Lierne most of the
-samples a centreline actually crosses are not river samples and the carve never
-touches them (with the cross-section alone, 9.4% of open-channel steps along the
-polylines' own samples still rose). So after the carve, `burn_downhill_paths`
-walks every segment's 8-connected sample path in upstream-first order and lowers
-each sample to the running minimum of the carved bed along it, carried across
-links and through lake spans (lake samples carry the minimum but are not written;
-the lake carve owns them). Where the carve already descends this changes
-nothing; elsewhere it shaves the bumps off the path — including, on a mapped
-channel, a road embankment crossing it. `pixel_descent` measures the result on
-the vertices' own samples, which is the path the depression hierarchy sees;
-`rivernet`'s descent numbers sample `z` bilinearly and also read the banks.
+Nothing is cut. The export ships base ground: on the river mask the ground is
+its level (`process.base_river_ground`), and the runtime cuts the trench
+below the level. The profile's `bed` is the level less the channel's depth, which
+is what rivers.bin carries as `z`. `pixel_descent` measures the shipped ground on
+the vertices' own samples, which is the path the depression hierarchy sees.
 """
 
 from __future__ import annotations
 
 from typing import Optional
 
-import numba as nb
 import numpy as np
 from scipy.ndimage import distance_transform_edt
 
@@ -615,10 +597,16 @@ def downhill_profiles(
     bank_ground: Optional[np.ndarray] = None,
     starting_profiles: Optional[dict] = None,
     soften_gentle_drops: bool = True,
+    outer_ceiling: Optional[dict] = None,
 ) -> dict:
     """
     Per-segment (level, bed, level_downhill, bed_downhill), float64, keyed by
     seg_id, plus the count of segments that sat in a link cycle.
+
+    `outer_ceiling` (seg_id -> per-vertex metres, inf where unset) caps the bank
+    ceiling further: the lowest ground just outside the river's mask, so a river
+    never stands above its immediate surroundings. Applied before the running
+    minimum, so the profile stays downstream-only.
     """
     depth_by_order = depth_by_order or kvbathy.DEFAULT_RIVER_DEPTH_BY_ORDER
     bank_ground = ground if bank_ground is None else np.asarray(bank_ground)
@@ -630,6 +618,7 @@ def downhill_profiles(
     order, n_cyclic = _topological_order(segs)
 
     out: dict = {}
+    cap_probe: dict = {}
     ceilings: dict = {}
     safety_floors: dict = {}
     half_widths: dict = {}
@@ -709,6 +698,24 @@ def downhill_profiles(
         half_widths[sid] = half_w
         ceiling = (_bank_ceiling(plan, s.xy, bank_ground, wg.type, bank_half)
                    if wg is not None else np.full(g.shape, np.inf, dtype=np.float64))
+        uncapped_ceiling = ceiling
+        if outer_ceiling is not None and sid in outer_ceiling:
+            oc = np.asarray(outer_ceiling[sid], dtype=np.float64)
+            if oc.shape == ceiling.shape:
+                ceiling = np.where(np.isfinite(oc), np.fmin(ceiling, oc), ceiling)
+                if starting_profiles is None:
+                    # What the cap does, measured in this same run: the plain
+                    # running-minimum shape with and without it, each seeded
+                    # from its own upstream chain.
+                    r_ = min(6, max(2, int(np.ceil(half_w / max(plan.spacing_m, 1e-9)))))
+                    sc = min([cap_probe[u][0][-1] for u in s.upstream if u in cap_probe],
+                             default=np.inf)
+                    sn = min([cap_probe[u][1][-1] for u in s.upstream if u in cap_probe],
+                             default=np.inf)
+                    with_cap = _shape_profile(lvl, ceiling, r_, sc)
+                    without = _shape_profile(lvl, uncapped_ceiling, r_, sn)
+                    binds = np.isfinite(oc) & (oc < np.fmin(uncapped_ceiling, lvl) - 0.01)
+                    cap_probe[sid] = (with_cap, without, binds)
         ceilings[sid] = ceiling
         safety_floors[sid] = (
             rivernet._fill_nan_1d(rivernet._bilinear(high_ground, row, col))
@@ -978,8 +985,31 @@ def downhill_profiles(
         for first, crest in getattr(s, "barriers", []):
             n_barriers += 1
             barrier_m += float(np.hypot(*np.diff(s.xy[first:crest + 1], axis=0).T).sum())
+    cap_report: dict = {}
+    if cap_probe:
+        d_all, d_bind, worst = [], [], []
+        for sid, (w, wo, binds) in cap_probe.items():
+            d = wo - w
+            low = np.isfinite(d) & (d > 0.01)
+            d_all.append(d[low]); d_bind.append(d[low & binds])
+            if low.any():
+                k = int(np.argmax(np.where(low, d, -np.inf)))
+                x, y = by_id[sid].xy[k]
+                worst.append((float(d[k]), int(sid), k, float(x), float(y)))
+        a = np.concatenate(d_all); bd = np.concatenate(d_bind)
+        drag = a.size - bd.size
+        pct = lambda v, q: round(float(np.percentile(v, q)), 3) if v.size else 0.0
+        cap_report = {
+            "vertices_lowered": int(a.size), "vertices_where_cap_binds": int(bd.size),
+            "vertices_dragged_by_running_min": int(drag),
+            "drop_median_m": pct(a, 50), "drop_p95_m": pct(a, 95),
+            "drop_max_m": round(float(a.max()), 3) if a.size else 0.0,
+            "worst": [dict(drop_m=round(w[0], 3), seg_id=w[1], vertex=w[2],
+                           x=w[3], y=w[4]) for w in sorted(worst, reverse=True)[:5]],
+        }
     return {
         "profiles": out,
+        "outer_cap": cap_report,
         "barriers_kept": n_barriers,
         "barrier_flank_m": round(barrier_m, 1),
         "ceilings": ceilings,
@@ -1010,14 +1040,15 @@ def downhill_river_bed(
     starting_profiles: Optional[dict] = None,
     soften_gentle_drops: bool = True,
     return_profiles: bool = False,
+    outer_ceiling: Optional[dict] = None,
 ) -> tuple:
     """
-    Returns (lowered river level, bed target, report). The target is NaN except on
-    river samples the downhill bed lowers.
+    Returns (lowered river level, report), and the per-segment profiles when
+    `return_profiles`.
 
     `ground` is the uncarved, void-repaired leaf; `river_level` is
     `watersurface.river_surface_moh` BEFORE the lake tie-in (the caller re-applies
-    it). Pixels no downhill vertex reaches keep their level and get no target.
+    it). Pixels no downhill vertex reaches keep their level.
     """
     depth_by_order = depth_by_order or kvbathy.DEFAULT_RIVER_DEPTH_BY_ORDER
     prof = downhill_profiles(
@@ -1025,13 +1056,12 @@ def downhill_river_bed(
         depth_scale=depth_scale, width_by_order=width_by_order,
         width_scale=width_scale, bank_ground=bank_ground,
         starting_profiles=starting_profiles,
-        soften_gentle_drops=soften_gentle_drops)
+        soften_gentle_drops=soften_gentle_drops, outer_ceiling=outer_ceiling)
     profiles = prof["profiles"]
 
     SY, SX = plan.samples_y, plan.samples_x
     is_river = wg.type == kvwater.TYPE_RIVER
     level_out = np.array(river_level, dtype=np.float32, copy=True)
-    target = np.full((SY, SX), np.nan, dtype=np.float32)
 
     n_vert = n_level_low = n_bed_low = 0
     level_drops, bed_drops = [], []
@@ -1069,6 +1099,7 @@ def downhill_river_bed(
         "local_confluence_repair": prof["local_confluence_repair"],
         "barriers_kept": prof["barriers_kept"],
         "barrier_flank_m": prof["barrier_flank_m"],
+        "outer_cap": prof.get("outer_cap", {}),
         "barrier_rule": (f"a cut over {BARRIER_CUT_M:g} m below the capped ground "
                          f"for over {BARRIER_MIN_LENGTH_M:g} m is a ridge the "
                          "mapped line crosses: its upstream flank keeps its own "
@@ -1081,8 +1112,7 @@ def downhill_river_bed(
 
     if not rr or not is_river.any():
         report["pixels_level_lowered"] = report["pixels_level_changed"] = 0
-        report["pixels_deepened"] = 0
-        result = (level_out, target, report)
+        result = (level_out, report)
         return result + (profiles,) if return_profiles else result
 
     rr = np.concatenate(rr); cc = np.concatenate(cc)
@@ -1093,14 +1123,11 @@ def downhill_river_bed(
     # Several vertices (a confluence, a stride finer than the grid) can land on one
     # pixel; the lowest wins, which is the downhill-safe choice.
     src_l = np.full((SY, SX), np.inf, dtype=np.float32)
-    src_b = np.full((SY, SX), np.inf, dtype=np.float32)
     np.minimum.at(src_l, (rr, cc), vl)
-    np.minimum.at(src_b, (rr, cc), vb)
     src = np.isfinite(src_l)
     if not src.any():
         report["pixels_level_lowered"] = report["pixels_level_changed"] = 0
-        report["pixels_deepened"] = 0
-        result = (level_out, target, report)
+        result = (level_out, report)
         return result + (profiles,) if return_profiles else result
 
     dist, ind = distance_transform_edt(
@@ -1111,25 +1138,6 @@ def downhill_river_bed(
         width_m=wg.width_m)
     near = is_river & (dist <= half_w + plan.spacing_m)
     spread_l = src_l[ind[0], ind[1]]
-    spread_b = src_b[ind[0], ind[1]]
-    # A shaped target must not create a new >50 m trench against the uncarved
-    # two-sample neighbourhood.  The ordinary cross-section carve remains
-    # untouched; this only bounds the additional profile-driven pull.
-    from scipy.ndimage import maximum_filter
-    spread_b = np.maximum(
-        spread_b,
-        maximum_filter(np.asarray(ground), size=5).astype(np.float32) - 49.0)
-
-    orders = np.asarray(wg.weight, dtype=np.int32)
-    depth_px = np.zeros((SY, SX), dtype=np.float32)
-    for o in np.unique(orders[is_river]):
-        depth_px[is_river & (orders == o)] = kvbathy.depth_for_order(
-            int(o), depth_by_order, depth_scale)
-    if getattr(wg, "depth_m", None) is not None:
-        dm = np.asarray(wg.depth_m, dtype=np.float32)
-        have = is_river & (dm > 0)
-        depth_px[have] = dm[have] * float(depth_scale)
-
     have = near & np.isfinite(level_out)
     changed = have & (np.abs(spread_l - level_out) > 1e-6)
     lowered = have & (spread_l < level_out)
@@ -1137,137 +1145,17 @@ def downhill_river_bed(
     # reading the raster back into the vertices later) removes the old sub-pixel
     # disagreement that made 7.3% of exported vertex steps rise.
     level_out[have] = spread_l[have]
-    with np.errstate(invalid="ignore"):
-        want = np.asarray(river_level, dtype=np.float32) - depth_px - spread_b
-    deepen = have & (want > 0)
-    target[deepen] = spread_b[deepen]
 
     report["pixels_level_lowered"] = int(lowered.sum())
     report["pixels_level_changed"] = int(changed.sum())
-    report["pixels_deepened"] = int(deepen.sum())
-    report["bed_target_below_trench_max_m"] = (
-        float(want[deepen].max()) if deepen.any() else 0.0)
-    result = (level_out, target, report)
+    result = (level_out, report)
     return result + (profiles,) if return_profiles else result
-
-
-@nb.njit(cache=True)
-def _burn_paths(bed, is_river, order, starts, ends, rows, cols, in_lake,
-                up_ptr, up_ids):
-    """Running minimum along each segment's 8-connected sample path, in place."""
-    SY, SX = bed.shape
-    nseg = starts.shape[0]
-    end_val = np.full(nseg, np.inf)
-    done = np.zeros(nseg, dtype=np.uint8)
-    lowered_river = 0
-    lowered_land = 0
-    worst_land = 0.0
-    for k in range(order.shape[0]):
-        sid = order[k]
-        run = np.inf
-        for u in range(up_ptr[sid], up_ptr[sid + 1]):
-            j = up_ids[u]
-            if done[j] and end_val[j] < run:
-                run = end_val[j]
-        pr = -1
-        pc = -1
-        for v in range(starts[sid], ends[sid]):
-            r1 = rows[v]
-            c1 = cols[v]
-            lake = in_lake[v]
-            if lake == 2:
-                # A barrier crest: the running minimum starts afresh here.
-                h = bed[rows[v], cols[v]] if (0 <= rows[v] < SY and
-                                              0 <= cols[v] < SX) else np.nan
-                if np.isfinite(h):
-                    run = h
-                pr = r1
-                pc = c1
-                continue
-            if pr < 0:
-                steps = 0
-            else:
-                steps = max(abs(r1 - pr), abs(c1 - pc))
-            # Every sample between the previous vertex's and this one, then this
-            # one; with stride == spacing there is at most one step.
-            for t in range(1 if pr >= 0 else 0, steps + 1):
-                if steps == 0:
-                    r, c = r1, c1
-                else:
-                    r = pr + int(round((r1 - pr) * t / steps))
-                    c = pc + int(round((c1 - pc) * t / steps))
-                if r < 0 or r >= SY or c < 0 or c >= SX:
-                    continue
-                h = bed[r, c]
-                if not np.isfinite(h):
-                    continue
-                if h <= run:
-                    run = h
-                elif not lake:
-                    drop = h - run
-                    bed[r, c] = run
-                    if is_river[r, c]:
-                        lowered_river += 1
-                    else:
-                        lowered_land += 1
-                        if drop > worst_land:
-                            worst_land = drop
-            pr = r1
-            pc = c1
-        end_val[sid] = run
-        done[sid] = 1
-    return lowered_river, lowered_land, worst_land
-
-
-def burn_downhill_paths(plan: core.GridPlan, traced: "rivernet.TracedNetwork",
-                        wg: kvwater.WaterGrid, bed: np.ndarray) -> dict:
-    """
-    Lower every sample along every segment's path to the running minimum of `bed`
-    along it (in place), upstream segments first. See the module docstring.
-    """
-    segs = traced.segments
-    if not segs:
-        return {"path_samples_lowered_river": 0, "path_samples_lowered_land": 0,
-                "path_land_lowered_max_m": 0.0}
-    order_ids, n_cyclic = _topological_order(segs)
-    index = {s.seg_id: i for i, s in enumerate(segs)}
-    starts = np.zeros(len(segs), dtype=np.int64)
-    ends = np.zeros(len(segs), dtype=np.int64)
-    rows, cols, lake = [], [], []
-    acc = 0
-    up_ptr = np.zeros(len(segs) + 1, dtype=np.int64)
-    up_ids = []
-    for i, s in enumerate(segs):
-        ri, ci = rivernet._nearest_idx(plan, s.xy)
-        m = np.zeros(s.n, dtype=np.uint8)
-        for (a, b, _lid) in s.lake_spans:
-            m[a:b + 1] = 1
-        # A barrier's flank is carried, not written; its crest restarts the run.
-        for first, crest in getattr(s, "barriers", []):
-            m[first:crest] = np.maximum(m[first:crest], 1)
-            m[crest] = 2
-        rows.append(ri); cols.append(ci); lake.append(m)
-        starts[i] = acc
-        acc += s.n
-        ends[i] = acc
-        ups = [index[u] for u in s.upstream if u in index]
-        up_ids.extend(ups)
-        up_ptr[i + 1] = up_ptr[i] + len(ups)
-    lr, ll, worst = _burn_paths(
-        bed, wg.type == kvwater.TYPE_RIVER,
-        np.asarray([index[sid] for sid in order_ids], dtype=np.int64),
-        starts, ends, np.concatenate(rows).astype(np.int64),
-        np.concatenate(cols).astype(np.int64), np.concatenate(lake),
-        up_ptr, np.asarray(up_ids, dtype=np.int64))
-    return {"path_samples_lowered_river": int(lr),
-            "path_samples_lowered_land": int(ll),
-            "path_land_lowered_max_m": float(worst)}
 
 
 def pixel_descent(plan: core.GridPlan, traced: "rivernet.TracedNetwork",
                   bed: np.ndarray, tol_m: float = 1e-3) -> dict:
     """
-    Rises along each segment's vertex SAMPLES on a carved bed, open channel only
+    Rises along each segment's vertex SAMPLES on `bed`, open channel only
     (steps touching a lake span are skipped), with repeated samples collapsed.
     """
     ids, rows, cols, lake = [], [], [], []

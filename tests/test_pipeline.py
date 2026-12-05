@@ -6,7 +6,7 @@ import os
 import numpy as np
 import pytest
 
-from kvterrain import core, exports, water
+from kvterrain import bathymetry, core, exports, water
 from kvterrain.fetch import synthetic_height_fetcher
 
 
@@ -228,7 +228,8 @@ def test_repeated_nve_records_become_one_segment():
 def test_heights_are_base_ground_with_area_beds_beside_the_rivers(export_dir):
     exp = exports.load(export_dir)
     rep = exp.manifest["water_surface"]["base_ground"]
-    assert rep["carved_samples"] > 0
+    assert rep["river_ground"]["mask_samples"] > 0
+    assert rep["river_ground"]["lowered_to_level"] >= 0
     assert exports.check_hierarchy(exp)["ok"]
     assert exports.check_atlas(exp)["ok"]
     # The synthetic world has no N50 river areas: every sample is outside one.
@@ -251,17 +252,21 @@ def test_area_beds_mark_area_rivers_and_round_trip(tmp_path):
     from kvterrain import areabeds, process
     plan = core.plan_grid(8.30, 61.28, 8.36, 61.31, spacing_m=25.0, tile_cells=32)
     SY, SX = plan.samples_y, plan.samples_x
-    leaf = np.full((SY, SX), 100.0, dtype=np.float32)
     wtype = np.full((SY, SX), water.TYPE_RIVER, dtype=np.uint8)
     t = water.sample_grid_transform(plan, level=0)
     x0, y0 = t.c + 10 * t.a, t.f + 20 * t.e
     x1, y1 = t.c + 30 * t.a, t.f + 10 * t.e
     area = box(min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
-    idx, carved = process._area_river_beds(plan, area, leaf, wtype)
+    idx = process._area_river_samples(plan, area, wtype)
     assert 0 < idx.size < SY * SX
-    carved -= 1.5
-    values, rep = process._area_depths(leaf, idx, carved)
-    assert rep["samples"] == idx.size and rep["depth_max_m"] == 1.5
+    wg = SimpleNamespace(type=wtype, weight=np.full((SY, SX), 3, np.uint8),
+                         width_m=None, depth_m=None)
+    values, rep = process._area_depths(wg, plan.spacing_m, idx)
+    # The cross-section rule: order 3's depth, deepest away from the banks.
+    assert rep["samples"] == idx.size
+    assert rep["depth_max_m"] == round(bathymetry.depth_for_order(
+        3, bathymetry.DEFAULT_RIVER_DEPTH_BY_ORDER), 3)
+    values = np.full(idx.size, 1.5, dtype=np.float32)
 
     def seg(seg_id, rows, cols):
         r, c = np.asarray(rows), np.asarray(cols)
