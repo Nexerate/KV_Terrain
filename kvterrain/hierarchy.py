@@ -53,15 +53,9 @@ IDS. 0 is the root, 1..P the leaves, P+1.. internal nodes in merge order. Every
 non-root node's parent id is greater than its own except for children of the
 root, so ascending id order is a bottom-up walk.
 
-OUTFLOW HEAD. A node's spill is only where water is STABLE up to. Where the spill
-runs out through a river channel, the lake stands higher than that while water is
-leaving: by the depth of the river at the spill point, since everything that
-leaves has to get through there. `outflow_head_m` is that depth, so a node holds
-water up to `spill_m + outflow_head_m`. It is the river surface as exported
-(which at an outlet is raised to meet its lake) minus the spill, 0 where the
-spill is on land (`set_outflow_heads`). For a matched authored lake the audit
-raises it to `authored_level_m - spill_m` when the authored level lies within
-the channel's head plus tolerance, so the authored level is reproduced exactly.
+A NODE'S CEILING IS ITS SPILL. The export is base ground (river trenches filled
+to their surface), so a lake's outlet is ground at its level and nothing extra
+is carried over the spill.
 """
 
 from __future__ import annotations
@@ -109,7 +103,7 @@ NONE = 0xFFFFFFFF
 ROOT = 0
 CONNECTIVITY = 8
 
-# One record per node, little-endian, 52 bytes. Readers take record_bytes from the
+# One record per node, little-endian, 48 bytes. Readers take record_bytes from the
 # header, so fields can be appended in a later version without breaking them.
 NODE_DTYPE = np.dtype([
     ("parent", "<u4"),
@@ -126,9 +120,8 @@ NODE_DTYPE = np.dtype([
     ("authored_level_m", "<f4"),
     ("lake_id", "<u2"),
     ("flags", "<u2"),
-    ("outflow_head_m", "<f4"),
 ])
-assert NODE_DTYPE.itemsize == 52
+assert NODE_DTYPE.itemsize == 48
 
 FLAG_LEAF = 1 << 0
 FLAG_HAS_SPILL = 1 << 1
@@ -136,9 +129,6 @@ FLAG_SPILLS_OFF_MAP = 1 << 2
 FLAG_OUTLET_OCEAN = 1 << 3
 FLAG_AUTHORED_LAKE = 1 << 4
 FLAG_MINOR = 1 << 5
-# This node's outflow head was capped by `cap_heads_below_lakes`. (Bit 6 is the
-# runtime's own FLAG_EDITED_ESCAPE.)
-FLAG_HEAD_CAPPED = 1 << 7
 
 FLAG_NAMES = {
     "leaf": FLAG_LEAF,
@@ -147,7 +137,6 @@ FLAG_NAMES = {
     "outlet_ocean": FLAG_OUTLET_OCEAN,
     "authored_lake": FLAG_AUTHORED_LAKE,
     "minor": FLAG_MINOR,
-    "head_capped": FLAG_HEAD_CAPPED,
 }
 
 # Below either threshold a node is flagged MINOR: kept in the tree (a runtime walk
@@ -500,43 +489,6 @@ def build_hierarchy(
                      seconds={"pits": round(t1 - t0, 3), "flood": round(t2 - t1, 3)})
 
 
-def set_outflow_heads(h: Hierarchy, is_river: np.ndarray,
-                      river_surface: np.ndarray) -> None:
-    """
-    `outflow_head_m` for every node that spills through a river sample: the river
-    surface there minus the spill — the river's depth at the spill point — never
-    negative; 0 elsewhere. The higher of the two saddle samples counts.
-    `river_surface` is quantised and decoded exactly as surface.atlas before any
-    samples are read.  Heads therefore reproduce bit-for-bit when the runtime
-    derives them from that atlas rather than from this in-memory float raster.
-
-    Measured before the lake tie-in, with the channel's own ground as its level,
-    509 Lierne lakes still stood a median 0.45 m above spill + head: at an outlet
-    that ground is the flown lake surface, which sits below the authored level.
-    The exported surface is raised to the lake there, which is what the river
-    actually carries out of it.
-    """
-    from . import watersurface
-
-    nodes = h.nodes
-    has = (nodes["flags"] & FLAG_HAS_SPILL) != 0
-    head = np.zeros(h.node_count, dtype=np.float64)
-    riv = np.asarray(is_river, dtype=bool).ravel()
-    packed = watersurface.pack_surface_u16(
-        np.asarray(river_surface), h.height_min, h.height_max)
-    lvl = watersurface.unpack_surface_u16(
-        packed, h.height_min, h.height_max).ravel()
-    spill = nodes["spill_m"].astype(np.float64)
-    for key in ("spill_cell", "outlet_cell"):
-        cell = nodes[key].astype(np.int64)
-        ok = has & (cell != NONE)
-        c = cell[ok]
-        lv = np.where(riv[c], lvl[c], np.nan).astype(np.float64)
-        cand = np.where(np.isfinite(lv), lv - spill[ok], 0.0)
-        head[ok] = np.maximum(head[ok], cand)
-    nodes["outflow_head_m"] = np.maximum(head, 0.0).astype(np.float32)
-
-
 def lake_sample_levels(nodes: np.ndarray, labels_flat: np.ndarray,
                        lake_of_sample: np.ndarray, level_by_lake: dict) -> np.ndarray:
     """Per node, the lowest level of the authored lakes whose samples it labels
@@ -582,51 +534,6 @@ def lowest_authored_level_below(nodes: np.ndarray,
         if mine < low[p]:
             low[p] = mine
     return low
-
-
-def capped_heads(nodes: np.ndarray, own: Optional[np.ndarray] = None
-                 ) -> tuple[np.ndarray, np.ndarray]:
-    """(head, capped): `outflow_head_m` with every node that is not an authored lake
-    held no higher than the lowest authored lake inside it, and where that bit."""
-    head = nodes["outflow_head_m"].astype(np.float64)
-    low = lowest_authored_level_below(nodes, own)
-    authored = (nodes["flags"] & FLAG_AUTHORED_LAKE) != 0
-    room = np.maximum(low - nodes["spill_m"].astype(np.float64), 0.0)
-    capped = (~authored) & np.isfinite(low) & (head > room)
-    head = np.where(capped, room, head).astype(np.float32)
-    return head, capped
-
-
-def cap_heads_below_lakes(h: Hierarchy, lake_of_sample: Optional[np.ndarray] = None,
-                          level_by_lake: Optional[dict] = None) -> dict:
-    """
-    A node that is not an authored lake may not hold water above an authored lake
-    inside it: the runtime fills a node's whole subtree to the highest level on its
-    ancestor path, so such a node floods that lake past its mapped shore.
-
-    The head that did it is read at a river sample on the saddle, and on Lierne
-    (2026-09-30) that sample was mostly not the river carrying water OUT of the
-    node: an inflow's carved trench on the lake's rim, or a stray river sample
-    beside a lake carrying a nearby river's higher surface. 195 unmatched
-    ancestors then held up to 2.9 m above the lakes below them, and the runtime
-    drew 392 lakes too high. Run after the lakes are matched (FLAG_AUTHORED_LAKE).
-    Marks every capped node FLAG_HEAD_CAPPED.
-
-    With `lake_of_sample` and `level_by_lake`, a lake's own samples count wherever
-    they are labelled, not only under the lake's node: that left 24.9k lake samples
-    drawn high in basins beside their lakes (runtime re-audit, 2026-09-30).
-    """
-    nodes = h.nodes
-    own = (lake_sample_levels(nodes, h.labels, lake_of_sample, level_by_lake)
-           if lake_of_sample is not None and level_by_lake else None)
-    head, capped = capped_heads(nodes, own)
-    before = nodes["outflow_head_m"].astype(np.float64)
-    nodes["outflow_head_m"] = head
-    nodes["flags"][capped] |= FLAG_HEAD_CAPPED
-    cut = before[capped] - head[capped]
-    return {"heads_capped_below_a_lake": int(capped.sum()),
-            "cap_median_m": round(float(np.median(cut)), 3) if cut.size else 0.0,
-            "cap_max_m": round(float(cut.max()), 3) if cut.size else 0.0}
 
 
 def hypsometry_axis(floor_code: int, spill_code: int, max_code: int) -> np.ndarray:
@@ -1006,15 +913,6 @@ def manifest_block(h: Hierarchy, *, hier_file: dict, labels: dict,
             "subtree_cells": "samples in this node and all its descendants; area = "
                              "subtree_cells * leaf_spacing_m^2",
             "lake_id": "authored lake matched to this node (lakes.json lake_id), 0 = none",
-            "outflow_head_m": "depth of water the outflow river carries over the "
-                              "spill: the node holds water up to spill_m + "
-                              "outflow_head_m. The river surface at the spill is "
-                              "first encoded and decoded with surface.atlas's "
-                              "[0,65534] packing, then reduced by spill_m (0 where "
-                              "the spill is on land); "
-                              "for a matched lake whose authored level lies within "
-                              "that head plus tolerance, raised to authored_level_m "
-                              "- spill_m",
             "edges": "every map-edge sample is an outlet into the root",
         },
         "flags": FLAG_NAMES,

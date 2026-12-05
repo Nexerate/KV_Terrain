@@ -737,11 +737,9 @@ and leaves the water surface where the ground is:
   river's own bed (and above the rim of any real hollow in the lake bed, so the
   lake stays one basin), with the lake's level as the river surface over it. The
   lake's spill is then that river sample, and the depression hierarchy holds the
-  lake at spill + outflow head — the river's depth over the riffle — exactly as a
-  real lake stands above its outlet. The water audit matches a lake by flooding
-  to spill + head for the same reason. On Lierne 1 488 of 1 573 inlets and 827 of
-  1 159 outlets open (riffles a median 1.4 m deep); 789 lakes are now held by
-  their outflow, and the audit otherwise moves by about a dozen small ponds.
+  lake at its spill (outflow heads were removed: the export is base ground, so a
+  lake's outlet is ground at its level). On Lierne 1 488 of 1 573 inlets and 827 of
+  1 159 outlets open (riffles a median 1.4 m deep).
 
   `--lake-bed ramp` restores the legacy carve: a straight ramp at
   `--lake-shore-slope` (1.0 m per m) down to `--lake-max-depth` (20 m), flat from
@@ -926,8 +924,7 @@ one 52-byte little-endian record per node:
 | 36 | `spill_m` | f32 | NaN on the root |
 | 40 | `authored_level_m` | f32 | the matched lake's level, NaN if none |
 | 44 | `lake_id` | u16 | `lakes.json` lake id, 0 = none |
-| 46 | `flags` | u16 | leaf, has_spill, spills_off_map, outlet_ocean, authored_lake, minor, head_capped (bit 7; bit 6 is the runtime's) |
-| 48 | `outflow_head_m` | f32 | depth the outflow river carries over the spill; the node holds water up to `spill_m + outflow_head_m` |
+| 46 | `flags` | u16 | leaf, has_spill, spills_off_map, outlet_ocean, authored_lake, minor (bit 7 was head_capped and is now unused; bit 6 is the runtime's) |
 
 Ids: 0 root, 1…leaf_count leaves (raster order of their first sample), then
 internal nodes in merge order, so every parent id is greater than its child's
@@ -1004,9 +1001,7 @@ UTM coordinates. A summary also goes into `manifest.water_audit`.
   and the best overlap is the lake's node (written into `hierarchy.bin`). Status:
   - `ok` — the level is at or below the node's spill (tolerance 0.05 m plus one
     height step);
-  - `held_by_outflow` — above the spill, but within the **outflow head** (below);
-  - `level_above_spill` — above spill + head, with `excess_m` measured from
-    there, the spill location and `spill_through`: `river_channel`, `land`,
+  - `level_above_spill` — above the spill, with `excess_m` measured from it, the spill location and `spill_through`: `river_channel`, `land`,
     `other_lake` or `map_edge`;
   - `below_spill_regulated` (report only), `no_node`, `no_level`.
 - **Rivers.** The historical audit still uses direct steepest descent on packed
@@ -1019,25 +1014,16 @@ UTM coordinates. A summary also goes into `manifest.water_audit`.
   trench carved below the lake level) and is only counted. Geometric only until
   geometric ranking is retained for continuity even though node catchments now ship.
 
-**Outflow head.** A spill is only the level a lake is *stable* up to. While water
-leaves through its outflow river, the lake stands higher by the river's depth at
-the spill point, because everything leaving has to pass through there. Each node
-therefore carries `outflow_head_m`, the exported river surface at its spill
-minus the spill (0 where the spill is on land), and holds water up to
-`spill_m + outflow_head_m`. The authored level is taken as right: a matched lake
-standing within that head gets its node's head raised to `authored_level_m −
-spill_m`, so the node reproduces it exactly. And a node that is not an authored
-lake never holds above the lowest authored lake inside it: its head is capped at
-that level (`head_capped`). The head there was read on a river sample at the saddle
-that did not carry water out of the node, usually an inflow's carved trench, and
-it drew whole lakes up to 2.9 m above their shores in the runtime (Lierne: 356
-heads capped, median 0.11 m).
+**A node's ceiling is its spill.** The export is base ground (river trenches
+filled to their surface), so a lake's outlet is ground at its level and nothing
+extra is carried over the spill. Records are 48 bytes; earlier exports had an
+`outflow_head_m` at offset 48, which readers taking `record_bytes` from the
+header skip.
 
 **Lierne, all defaults:** 2 173 of 2 180 lakes `ok`, 1 regulated, 2 with no
-node, 4 above spill + head (two by 5 m and 9 m over land, two over a neighbouring
-lake at a different level). None needed the outflow head once the shoreline was
-watertight: the ~1 190 lakes that earlier looked held by their outflow were
-leaking through diagonal shore corners (see [The carves](#the-carves)). River
+node, 4 above spill (two by 5 m and 9 m over land, two over a neighbouring
+lake at a different level). The ~1 190 lakes that once looked held above their
+spill were leaking through diagonal shore corners (see [The carves](#the-carves)). River
 pits ≥ 0.5 m: 3 504 (34 445 shallower); rivers leaving their corridor: 1 493;
 unexplained depressions: 796, plus 374 that join a lake. For comparison, with
 the downhill bed off (and before the shoreline fix) there were 8 416 river pits

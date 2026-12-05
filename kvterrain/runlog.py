@@ -117,9 +117,6 @@ def summarise_run(*, manifest: dict, tile_cells: int, include_water: bool,
         "hierarchy_nodes": (manifest.get("hierarchy") or {}).get("node_count"),
         "audit_lakes_ok": (((manifest.get("water_audit") or {}).get("summary") or {})
                            .get("lakes_by_status") or {}).get("ok"),
-        "audit_lakes_held_by_outflow": (((manifest.get("water_audit") or {})
-                                         .get("summary") or {}).get("lakes_by_status")
-                                        or {}).get("held_by_outflow"),
         "audit_lakes_above_spill": (((manifest.get("water_audit") or {})
                                      .get("summary") or {}).get("lakes_by_status")
                                     or {}).get("level_above_spill"),
@@ -177,6 +174,6 @@ DISPLAY_COLUMNS = (
     "lakes", "lakes_unresolved", "lakes_estimated",
     "flowdir_disagreement_pct", "height_min_m", "height_max_m",
     "downhill_river_bed", "hierarchy", "bed_pixel_rising_pct",
-    "lakes_corrected", "audit_lakes_ok", "audit_lakes_held_by_outflow",
+    "lakes_corrected", "audit_lakes_ok",
     "audit_lakes_above_spill", "audit_river_pits",
 )

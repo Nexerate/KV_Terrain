@@ -21,26 +21,14 @@ For each authored lake with a level L:
    drain to many small pits, and the single pit draining the most can belong to
    a side pocket that spills away from the lake rather than into it.
 2. Walk up from each. At each node N the pool is N's subtree below
-   min(L, spill(N) + outflow head(N)) — what N holds, since water leaving through
-   an outflow river stands above the spill by the river's depth there. Every
-   sample of N's subtree below that is connected to the mask samples through
-   N's subtree. Measure its overlap with the mask (IoU), flooding out from the
-   mask samples with a size cap. (Before river mouths were carved, every lake's
-   spill was its shore ring on the waterline and the head never mattered here. An
-   outlet riffle holds a lake by its head alone, and a lake shallower than its
-   outlet river lies wholly above its bare spill: flooded only to the spill it
-   matched nothing.)
+   min(L, spill(N)) — what N holds. Every sample of N's subtree below that is
+   connected to the mask samples through N's subtree. Measure its overlap with
+   the mask (IoU), flooding out from the mask samples with a size cap.
 3. The best-overlapping node is the lake's node. Climbing stops once the pool
    is far larger than the lake or the root is reached.
 
 Findings:
-  * `held_by_outflow`  spill < L <= spill + outflow head + tolerance. The spill is
-    only where a lake is STABLE up to; while water leaves through the outflow
-    river, the lake stands above it by the river's depth at the spill point (the
-    exported river surface there minus the spill; `hierarchy.set_outflow_heads`). The authored level is taken as right, so the
-    node's `outflow_head_m` is raised to L - spill and the node reproduces it.
-    Not a finding.
-  * `level_above_spill`  L > spill + outflow head + tolerance. The lake should be
+  * `level_above_spill`  L > spill + tolerance. The lake should be
     leaking: the level is wrong, the carve broke the rim, or an outlet (dam, weir)
     is not in the DEM. `spill_through` says what the saddle is made of —
     `river_channel`, `land`, `other_lake` or `map_edge` — because those are
@@ -71,7 +59,6 @@ from __future__ import annotations
 
 import json
 import os
-from typing import Optional
 
 import numba as nb
 import numpy as np
@@ -346,9 +333,8 @@ def audit_lakes(plan, h: H.Hierarchy, codes: np.ndarray, wg: kvwater.WaterGrid,
         cap = int(max(POOL_CAP_FACTOR * cnt, POOL_CAP_MIN))
         buf = np.empty(cap, dtype=np.int64)
         spill_code = nodes["spill_code"]
-        # What each node holds, in codes: its spill plus its outflow head.
-        head_code = nodes["outflow_head_m"].astype(np.float64) / max(step_m, 1e-9)
-        hold_code = spill_code.astype(np.float64) + head_code
+        # What each node holds, in codes: its spill.
+        hold_code = spill_code.astype(np.float64)
         under = level_code - tol_code
         over = level_code + tol_code
         group_n: dict = {}
@@ -430,19 +416,12 @@ def audit_lakes(plan, h: H.Hierarchy, codes: np.ndarray, wg: kvwater.WaterGrid,
                     "floor_m": round(floor_m, 3),
                     "spill_m": None if not np.isfinite(spill_m) else round(spill_m, 3),
                     "spills_off_map": bool(nodes["flags"][v] & H.FLAG_SPILLS_OFF_MAP)})
-        head_m = float(nodes["outflow_head_m"][v])
-        rec["outflow_head_m"] = round(head_m, 3)
-        needed_head = 0.0
         if iou < min_iou:
             rec["status"] = "no_node"
             rec["reason"] = f"best overlap {iou:.2f} < {min_iou}"
-        elif np.isfinite(spill_m) and spill_m + tol_m < level <= spill_m + head_m + tol_m:
-            rec["status"] = "held_by_outflow"
-            rec["above_spill_m"] = round(level - spill_m, 3)
-            needed_head = level - spill_m
-        elif np.isfinite(spill_m) and level > spill_m + head_m + tol_m:
+        elif np.isfinite(spill_m) and level > spill_m + tol_m:
             rec["status"] = "level_above_spill"
-            rec["excess_m"] = round(level - spill_m - head_m, 3)
+            rec["excess_m"] = round(level - spill_m, 3)
             rec["above_spill_m"] = round(level - spill_m, 3)
             sx, sy = h.cell_xy(plan, int(nodes["spill_cell"][v]))
             rec["spill_xy"] = [round(float(sx), 1), round(float(sy), 1)]
@@ -460,16 +439,13 @@ def audit_lakes(plan, h: H.Hierarchy, codes: np.ndarray, wg: kvwater.WaterGrid,
         if rec["status"] != "no_node":
             prev = matched_by_node.get(v)
             if prev is None or inter > prev[1]:
-                matched_by_node[v] = (lid, inter, level, needed_head)
+                matched_by_node[v] = (lid, inter, level)
         out.append(rec)
 
-    for v, (lid, _, level, needed_head) in matched_by_node.items():
+    for v, (lid, _, level) in matched_by_node.items():
         nodes["lake_id"][v] = min(lid, 65535)
         nodes["authored_level_m"][v] = level
         nodes["flags"][v] |= H.FLAG_AUTHORED_LAKE
-        # The authored level is right: the node's outflow head carries it exactly.
-        if needed_head > float(nodes["outflow_head_m"][v]):
-            nodes["outflow_head_m"][v] = needed_head
     for r in out:
         if (r.get("node_id") is not None and r["status"] != "no_node"
                 and matched_by_node.get(r["node_id"], (None,))[0] != r["lake_id"]):
@@ -625,21 +601,11 @@ def unexplained_depressions(plan, h: H.Hierarchy, tin, tout, *,
 # --------------------------------------------------------------------------- #
 
 def run_audit(plan: core.GridPlan, h: H.Hierarchy, codes: np.ndarray,
-              wg: kvwater.WaterGrid, river_net,
-              river_surface: Optional[np.ndarray] = None) -> dict:
-    """`river_surface` is the water surface as exported (only its river samples are
-    read); without it every outflow head is 0."""
-    head_report = {}
-    if river_surface is not None:
-        H.set_outflow_heads(h, wg.type == kvwater.TYPE_RIVER, river_surface)
+              wg: kvwater.WaterGrid, river_net) -> dict:
     tin, tout = H.subtree_intervals(h.nodes)
     inflow = {j.lake_id for j in (river_net.junctions if river_net else [])
               if j.kind == rivernet.JUNCTION_INFLOW}
     lakes = audit_lakes(plan, h, codes, wg, inflow_lakes=inflow, tin=tin, tout=tout)
-    if river_surface is not None:
-        head_report = H.cap_heads_below_lakes(
-            h, np.where(wg.type == kvwater.TYPE_LAKE, wg.lake_id, 0),
-            {lid: wg.lake_level(info) for lid, info in (wg.lake_table or {}).items()})
     if river_net is not None and river_net.segments:
         rivers, walked, minor_pits = audit_rivers(plan, h, codes, wg,
                                                   river_net.segments)
@@ -670,7 +636,6 @@ def run_audit(plan: core.GridPlan, h: H.Hierarchy, codes: np.ndarray,
         "river_pits_below_list_depth": int(minor_pits),
         "unexplained_depressions": dep_total,
         "depressions_joining_a_lake": dep_joins,
-        "outflow_heads": head_report,
     }
     return {
         "format": "kvterrain-water-audit/1",
@@ -686,11 +651,9 @@ def run_audit(plan: core.GridPlan, h: H.Hierarchy, codes: np.ndarray,
             "unexplained_min_area_m2": UNEXPLAINED_MIN_AREA_M2,
         },
         "notes": {
-            "lakes": "status per authored lake: ok, held_by_outflow (above the "
-                     "spill but within the outflow river's head; not a finding), "
-                     "level_above_spill (above spill + outflow head; excess_m is "
-                     "measured from there), below_spill_regulated (report only), "
-                     "no_node, no_level",
+            "lakes": "status per authored lake: ok, level_above_spill (above "
+                     "the spill; excess_m is measured from there), "
+                     "below_spill_regulated (report only), no_node, no_level",
             "rivers": "only findings are listed, and pits only from "
                       "river_pit_list_min_depth_m (shallower ones are counted in the "
                       "summary); steepest descent on the packed heights from each "

@@ -702,8 +702,6 @@ def check_hierarchy(exp: Export) -> dict:
         spill_code = max over spill_cell and outlet_cell;
       * each saddle sits where it says: spill_cell drains into the node's own
         subtree, outlet_cell into overflow_to's;
-      * every outflow head is reproduced exactly from surface.atlas and
-        water_id.atlas;
       * every hypsometry record is rebuilt exactly from level-0 packed heights,
         level-0 labels, and immediate child curves;
       * every level-0 label is 0 or a leaf, and the per-node sample counts match;
@@ -715,7 +713,6 @@ def check_hierarchy(exp: Export) -> dict:
     """
     from . import flowdir as F
     from . import hierarchy as H
-    from . import waterid as WID
 
     hb = exp.manifest.get("hierarchy")
     if not hb:
@@ -768,9 +765,6 @@ def check_hierarchy(exp: Export) -> dict:
             fail("a child spills higher than its parent")
         if (nodes["floor_code"][p[inner]] > nodes["floor_code"][v[inner]]).any():
             fail("a parent's floor is above its child's")
-        head = nodes["outflow_head_m"]
-        if not (np.isfinite(head) & (head >= 0)).all():
-            fail("an outflow_head_m is negative or not finite")
         leaf_flag = (flags & H.FLAG_LEAF) != 0
         if not np.array_equal(leaf_flag, (ids >= 1) & (ids <= P)):
             fail("leaf flags do not match ids 1..leaf_count")
@@ -816,54 +810,6 @@ def check_hierarchy(exp: Export) -> dict:
         if ((tin[lo] < tin[ov]) | (tin[lo] >= tout[ov])).any():
             fail("an outlet_cell does not drain into overflow_to's subtree")
 
-    if exp.atlas_path("surface") and exp.atlas_path("water_id"):
-        surface = exp.read_surface(0).ravel()
-        water_id = exp.read_level("water_id", 0).ravel()
-        expected_head = np.zeros(n, dtype=np.float64)
-        spill_m = nodes["spill_m"].astype(np.float64)
-        has = (flags & H.FLAG_HAS_SPILL) != 0
-        for key in ("spill_cell", "outlet_cell"):
-            cell = nodes[key].astype(np.int64)
-            ok = has & (cell != H.NONE)
-            c = cell[ok]
-            level = np.where(
-                water_id[c] == WID.CODE_RIVER, surface[c], np.nan).astype(np.float64)
-            candidate = np.where(np.isfinite(level), level - spill_m[ok], 0.0)
-            expected_head[ok] = np.maximum(expected_head[ok], candidate)
-        expected_head = np.maximum(expected_head, 0.0).astype(np.float32)
-        probe = nodes.copy()
-        probe["outflow_head_m"] = expected_head
-        own = None
-        lakes_file = (exp.manifest.get("water_vector", {}).get("lakes", {})
-                      .get("file"))
-        if lakes_file and os.path.exists(os.path.join(exp.root, lakes_file)):
-            with open(os.path.join(exp.root, lakes_file)) as f:
-                rows = json.load(f)
-            rows = rows.get("lakes", rows)
-            levels = {int(r["lake_id"]): r.get("authored_level_m") for r in rows
-                      if "lake_id" in r}
-            lake_of = np.where(water_id >= WID.LAKE_ID_BASE,
-                               water_id.astype(np.int64) - WID.LAKE_ID_BASE, 0)
-            own = H.lake_sample_levels(nodes, lflat, lake_of, levels)
-        expected_head, _capped = H.capped_heads(probe, own)
-        actual_head = nodes["outflow_head_m"]
-        exact = actual_head.view("<u4") == expected_head.view("<u4")
-        mismatch = ~exact
-        quantum_m = ((exp.height_range[1] - exp.height_range[0]) / 65534.0)
-        within = mismatch & (np.abs(
-            actual_head.astype(np.float64) - expected_head.astype(np.float64))
-                             <= quantum_m)
-        report["outflow_heads"] = {
-            "nodes": n,
-            "exact": int(exact.sum()),
-            "within_one_surface_code": int(within.sum()),
-            "mismatched": int(mismatch.sum()),
-            "surface_code_step_m": float(quantum_m),
-        }
-        if mismatch.any():
-            fail(f"{int(mismatch.sum())} outflow heads do not reproduce exactly "
-                 "from the packed surface atlas")
-        del surface, water_id, expected_head
 
     hypso_block = hb.get("hypsometry")
     if hypso_block:

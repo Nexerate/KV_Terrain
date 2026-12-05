@@ -573,8 +573,7 @@ def run_process(
             # An outlet's riffle raises river samples. The polylines' `z` is read
             # from the lake-uncarved snapshot, whose river samples otherwise equal
             # `leaf`'s, so they must see the riffle too. The water going over it is
-            # the lake's, at the lake's level: that is the surface the outflow
-            # head is read from (exporter and runtime alike).
+            # the lake's, at the lake's level.
             riffle_level = {}
             for rr, cc, lvl in raised:
                 leaf_bed_uncarved[rr, cc] = leaf[rr, cc]
@@ -708,10 +707,7 @@ def run_process(
             # 8. Match authored lakes to nodes and audit rivers and depressions.
             #    Writes each matched lake into its node, so it runs before packing.
             stages.begin("water_audit")
-            # The river surface as exported is what an outflow carries over a
-            # lake's spill: its depth there is the lake's outflow head.
-            audit = wateraudit.run_audit(plan, hier, codes0, water_leaf, river_net,
-                                         river_surface=water_surface)
+            audit = wateraudit.run_audit(plan, hier, codes0, water_leaf, river_net)
 
         water_params = {
             "river_width_scale": raster_opts.get("width_scale", 1.0),
@@ -1011,7 +1007,7 @@ def fill_river_trenches(leaf: np.ndarray, uncarved: np.ndarray,
     raised = leaf[carved].astype(np.float64) - before
     # Beside a lake the river's ground is its surface: an outlet riffle's crest
     # and the samples a lake tie-in lifted the level over go up to it, so a
-    # lake's spill is its level and no outflow head is needed. Only there: a wide
+    # lake's spill is its level. Only there: a wide
     # river area's surface can stand metres above its scanned floor far from
     # the centreline, and that is not ground.
     from scipy.ndimage import binary_dilation
@@ -1150,9 +1146,9 @@ def _lake_bathymetry_block(model: str, rep: dict, snap_report: dict,
                                "samples raised to a crest above the river bed and "
                                "above the rim of any hollow a real share of the "
                                "lake drains into, with the lake's level as the "
-                               "river surface there. The lake's spill is then that "
-                               "river sample and its outflow head carries the "
-                               "level (see kvterrain/rivermouth.py)",
+                               "river surface there; base ground raises that "
+                               "river sample to the level, so it is the lake's "
+                               "spill (see kvterrain/rivermouth.py)",
         "rationale": "lakes can drain at runtime, so the bed must pass for ground: "
                      "it continues the land around it, never breaks the waterline "
                      "(multiplicative noise cannot move a zero or cross it), and "
