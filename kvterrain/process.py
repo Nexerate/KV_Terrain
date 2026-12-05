@@ -54,7 +54,7 @@ from typing import Callable, Optional
 
 import numpy as np
 
-from . import core
+from . import areabeds, core
 
 Progress = Callable[[float, str], None]
 
@@ -205,6 +205,7 @@ def run_process(
     catchment_report = None
     codes0 = None
     audit = None
+    base_report = None
     bed_report: dict = {"enabled": False}
     build_hier = False
     ocean_level_m = 0.0
@@ -661,6 +662,29 @@ def run_process(
                 for o in range(1, 9)}
         else:
             depth_by_order_compat = None
+        # Base ground: heights.atlas and everything built on it (hierarchy,
+        # labels, flow, audit) carry no river trench. The runtime cuts a line
+        # river's trench from rivers.bin, and an area river's from
+        # river_area_beds.bin, both scaled by the river's flow.
+        area_idx, area_carved = _area_river_beds(plan, areas, leaf, water_leaf.type)
+        base_report = fill_river_trenches(
+            leaf, leaf_uncarved, leaf_bed_uncarved, river_surf, water_leaf.type)
+        lo, hi = core.resolve_height_range(leaf, height_min, height_max)
+        base_report["guide_lines"] = guide_river_lines(
+            leaf, plan, river_net.segments, water_leaf.type, lake_surf,
+            margin_m=2.0 * (hi - lo) / 65535.0)
+        # The river mouths opened inlet throats in the shore ring, checked
+        # only against a carved world; on base ground the ring closes again.
+        base_report["shore_samples_resealed"] = shoreline.seal_shores(
+            leaf, water_leaf, lake_surf, edge_is_shore=lake_edge_is_shore)
+        area_depth, base_report["area_rivers"] = _area_depths(
+            leaf, area_idx, area_carved)
+        del area_carved
+        base_report["area_rivers"]["vertices_flattened"] = _flatten_area_vertices(
+            plan, river_net.segments, area_idx)
+        area_owner, area_reach = areabeds.assign_segments(
+            plan, river_net.segments, area_idx)
+        base_report["area_rivers"]["samples_without_segment"] = int((area_owner < 0).sum())
         del leaf_uncarved, leaf_bed_uncarved, bed_target, river_surf_measured, shaped_profiles
 
         # 7. THE DEPRESSION HIERARCHY, on the heights exactly as they will be
@@ -792,6 +816,8 @@ def run_process(
         res.manifest["atlas"]["bytes_per_sample"][wsurf["atlas_file"]] = 2
         _note_atlas_file(res.manifest, wsurf["atlas_file"], wsurf["bytes"])
         wsurf["lake_count"] = lake_count
+        if base_report is not None:
+            wsurf["base_ground"] = base_report
         wsurf["lake_levels"] = level_report
         wsurf["discharge"] = river_net.report.get("hydrology", {})
         wsurf["width_model"] = river_net.report.get("width_model", {})
@@ -882,6 +908,10 @@ def run_process(
 
         res.manifest["water_vector"] = rivernet.export_river_network(
             river_net, plan, out_dir, emit_geojson=emit_geojson)
+        res.manifest["water_vector"]["river_area_beds"] = areabeds.write_area_beds_bin(
+            plan, area_idx, area_depth, area_owner, area_reach,
+            os.path.join(out_dir, areabeds.AREA_BEDS_FILE))
+        del area_idx, area_depth, area_owner
 
         res.manifest["generator"] = rivernet.generator_metadata(plan, {
             "source_kind": source_kind,
@@ -915,6 +945,158 @@ def run_process(
     stages.done()
     res.stage_seconds = stages.seconds
     return res
+
+
+def _area_river_beds(plan, areas, leaf: np.ndarray,
+                     water_type: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Flat indices of the river samples inside an N50 river area (grown by one
+    sample, the clip the river raster used), and their carved heights."""
+    from . import water
+
+    if areas is None or areas.is_empty:
+        return np.zeros(0, dtype=np.intp), np.zeros(0, dtype=np.float32)
+    from rasterio.features import rasterize
+    inside = rasterize([areas.buffer(plan.spacing_m)], out_shape=leaf.shape,
+                       transform=water.sample_grid_transform(plan, level=0),
+                       fill=0, default_value=1, dtype="uint8")
+    idx = np.flatnonzero((inside != 0) & (water_type == water.TYPE_RIVER))
+    return idx, leaf.ravel()[idx].copy()
+
+
+def _flatten_area_vertices(plan, segments: list, area_idx: np.ndarray) -> int:
+    """An area river's bed is river_area_beds.bin, so its vertices carry no trench
+    for the runtime's line stamp: bed = water level. Returns the vertices changed."""
+    changed = 0
+    for seg in segments:
+        inside = (areabeds.area_vertex_mask(plan, seg, area_idx)
+                  & np.isfinite(seg.level) & (seg.z < seg.level))
+        seg.z[inside] = seg.level[inside]
+        changed += int(inside.sum())
+    return changed
+
+
+def _area_depths(leaf: np.ndarray, idx: np.ndarray,
+                 carved: np.ndarray) -> tuple[np.ndarray, dict]:
+    """How far each area-river sample's carved bed lies below base ground."""
+    depth = np.maximum(leaf.ravel()[idx] - carved, 0.0).astype(np.float32)
+    cut = depth[depth > 0]
+    return depth, {
+        "samples": int(idx.size),
+        "samples_below_base": int(cut.size),
+        "depth_median_m": round(float(np.median(cut)), 3) if cut.size else 0.0,
+        "depth_p95_m": round(float(np.percentile(cut, 95)), 3) if cut.size else 0.0,
+        "depth_max_m": round(float(cut.max()), 3) if cut.size else 0.0,
+    }
+
+
+def fill_river_trenches(leaf: np.ndarray, uncarved: np.ndarray,
+                        river_carved: np.ndarray, river_surf: np.ndarray,
+                        water_type: np.ndarray) -> dict:
+    """
+    Base ground, in place on `leaf`: every sample the river carve lowered
+    (`river_carved` below `uncarved`) that is not lake goes back up to the river's
+    own water level, clamped between the carved bed and the scan. A carved sample
+    with no water level (a polyline burnt through a gappy mask) goes back to the
+    scan. Lake beds and river mouths are left as built.
+    """
+    from . import water
+
+    carved = (river_carved < uncarved - 1e-3) & (water_type != water.TYPE_LAKE)
+    level = np.asarray(river_surf)
+    has_level = carved & np.isfinite(level)
+    no_level = carved & ~has_level
+    before = leaf[carved].astype(np.float64)
+    leaf[has_level] = np.clip(level[has_level], leaf[has_level], uncarved[has_level])
+    leaf[no_level] = np.maximum(leaf[no_level], uncarved[no_level])
+    raised = leaf[carved].astype(np.float64) - before
+    # Beside a lake the river's ground is its surface: an outlet riffle's crest
+    # and the samples a lake tie-in lifted the level over go up to it, so a
+    # lake's spill is its level and no outflow head is needed. Only there: a wide
+    # river area's surface can stand metres above its scanned floor far from
+    # the centreline, and that is not ground.
+    from scipy.ndimage import binary_dilation
+    near_lake = binary_dilation(water_type == water.TYPE_LAKE,
+                                structure=np.ones((3, 3), bool), iterations=2)
+    river = ((water_type == water.TYPE_RIVER) & near_lake & np.isfinite(level)
+             & (leaf < level))
+    leaf[river] = level[river]
+    return {
+        "carved_samples": int(carved.sum()),
+        "filled_to_level": int(has_level.sum()),
+        "filled_to_scan": int(no_level.sum()),
+        "raised_to_surface": int(river.sum()),
+        "fill_median_m": round(float(np.median(raised)), 3) if raised.size else 0.0,
+        "fill_p95_m": round(float(np.percentile(raised, 95)), 3) if raised.size else 0.0,
+        "fill_max_m": round(float(raised.max()), 3) if raised.size else 0.0,
+    }
+
+
+def _line_cells(r: np.ndarray, c: np.ndarray) -> np.ndarray:
+    """(row, col) of an 8-connected path through consecutive vertex samples."""
+    out = [(int(r[0]), int(c[0]))]
+    for i in range(1, r.size):
+        r0, c0 = out[-1]
+        r1, c1 = int(r[i]), int(c[i])
+        n = max(abs(r1 - r0), abs(c1 - c0))
+        for k in range(1, n + 1):
+            out.append((r0 + round((r1 - r0) * k / n), c0 + round((c1 - c0) * k / n)))
+    return np.asarray(out, dtype=np.intp)
+
+
+def guide_river_lines(leaf: np.ndarray, plan, segments: list,
+                      water_type: np.ndarray, lake_surf: np.ndarray,
+                      margin_m: float, passes: int = 2) -> dict:
+    """
+    One sample wide along every open-channel centreline, in place on `leaf`: the
+    ground never rises going downstream and stays `margin_m` below every sample
+    beside it that is neither lake nor another guide sample, so a
+    steepest-descent walk on base ground follows the river. The margin must
+    outlast packing (two height codes), or the line and its banks pack to one
+    flat. Only lowers, and never inside a lake. Two passes, so a tributary
+    lowered at a confluence is seen by the reach below it. A line sample beside a
+    lake never goes below that lake's level, so the line cannot drain the lake.
+    """
+    from scipy.ndimage import maximum_filter
+
+    from . import rivernet, water
+
+    SY, SX = leaf.shape
+    lake = water_type == water.TYPE_LAKE
+    paths = []
+    line = np.zeros(leaf.shape, dtype=bool)
+    for s in segments:
+        if s.xy is None or len(s.xy) < 2:
+            continue
+        ri, ci = rivernet._nearest_idx(plan, np.asarray(s.xy))
+        cells = _line_cells(ri, ci)
+        paths.append(cells)
+        line[cells[:, 0], cells[:, 1]] = True
+    beside = ~lake & ~line
+    hold = maximum_filter(np.where(np.isfinite(lake_surf), lake_surf, -np.inf)
+                          .astype(np.float32), size=3)
+    before = leaf.copy()
+    for _ in range(passes):
+        for cells in paths:
+            prev = np.inf
+            for r, c in cells:
+                if lake[r, c]:
+                    prev = np.inf
+                    continue
+                r0, r1 = max(r - 1, 0), min(r + 2, SY)
+                c0, c1 = max(c - 1, 0), min(c + 2, SX)
+                nb = leaf[r0:r1, c0:c1][beside[r0:r1, c0:c1]]
+                low = float(nb.min()) - margin_m if nb.size else np.inf
+                p = min(float(leaf[r, c]), max(min(low, prev), float(hold[r, c])))
+                if p < leaf[r, c]:
+                    leaf[r, c] = p
+                prev = p
+    cut = (before - leaf)[before > leaf].astype(np.float64)
+    return {
+        "lowered_samples": int(cut.size),
+        "lowered_median_m": round(float(np.median(cut)), 3) if cut.size else 0.0,
+        "lowered_p95_m": round(float(np.percentile(cut, 95)), 3) if cut.size else 0.0,
+        "lowered_max_m": round(float(cut.max()), 3) if cut.size else 0.0,
+    }
 
 
 # --------------------------------------------------------------------------- #

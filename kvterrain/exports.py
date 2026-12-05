@@ -262,6 +262,16 @@ class Export:
         return watersurface.unpack_surface_u16(
             self.read_level_u16("surface", level), hmin, hmax)
 
+    def read_area_beds(self) -> tuple[np.ndarray, np.ndarray]:
+        """Leaf arrays of how far an area river's bed lies below the height atlas
+        (NaN outside the area rivers) and the seg_id that owns each sample."""
+        from . import areabeds
+        info = self.manifest.get("water_vector", {}).get("river_area_beds")
+        if not info:
+            raise KeyError("no water_vector.river_area_beds in the manifest")
+        return areabeds.read_area_beds(os.path.join(self.root, info["file"]),
+                                       *self.level_shape(0))
+
     def read_water_id(self, level: int) -> tuple[np.ndarray, np.ndarray]:
         """(class, lake_id). class: 0 dry, 1 lake, 2 river, 3 ocean."""
         from . import waterid
