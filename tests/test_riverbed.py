@@ -367,3 +367,33 @@ def test_unmistakable_open_channel_uphill_run_is_reversed():
         xy, np.array([100.0, 120.0, 130.0]), [(0, 2, 1)])[1]
     assert not rivernet.orient_clear_uphill_run(
         xy, np.array([100.0, 105.0, 110.0]), [])[1]
+
+
+def test_a_river_held_below_its_scanned_water_is_cut_to_a_trench_under_the_level():
+    # A flight seam: the scan saw the water at 101, the shaped level holds it at
+    # 100. The scanned water is cut below 100, not left flat on it.
+    plan, ground, wg = world()
+    river = wg.type == water.TYPE_RIVER
+    measured = np.where(river, 101.0, np.nan).astype(np.float32)
+    shaped = np.where(river, 100.0, np.nan).astype(np.float32)
+    terrain = np.full_like(ground, 103.0)
+    terrain[river] = 101.0
+    bed = bathymetry.carve_river_beds(
+        terrain, wg.type, wg.weight, plan.spacing_m,
+        level=measured, surface_target=shaped)
+    assert np.all(bed[river] <= 100.0)
+    assert np.min(bed[river]) < 99.5
+
+
+def test_a_dry_bar_inside_the_river_mask_is_not_cut_to_the_waterline():
+    plan, ground, wg = world()
+    river = wg.type == water.TYPE_RIVER
+    measured = np.where(river, 100.0, np.nan).astype(np.float32)
+    terrain = np.full_like(ground, 103.0)
+    terrain[river] = 100.0
+    terrain[ROW, 10:14] = 101.2                       # gravel, dry when flown
+    # No trench, so only the guard could move the bar.
+    bed = bathymetry.carve_river_beds(
+        terrain, wg.type, wg.weight, plan.spacing_m, depth_scale=0.0,
+        level=measured, surface_target=measured)
+    assert np.allclose(bed[ROW, 10:14], 101.2)

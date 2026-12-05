@@ -142,6 +142,9 @@ DEFAULT_RIVER_DEPTH_BY_ORDER = {
 # gorge it runs through is exactly the artefact this bounds. 2 m is about the
 # largest step a real bank makes within one 5 m texel of a channel.
 DEFAULT_BANK_TOLERANCE_M = 2.0
+# Ground the scan saw within this of a channel's measured level is that channel's
+# water; higher ground inside the river mask is a bar or a bank and stays dry.
+SCANNED_WATER_TOL_M = 0.15
 
 
 def depth_for_order(order: int, table: dict, scale: float = 1.0) -> float:
@@ -924,11 +927,14 @@ def carve_river_beds(
     against `level` as passed, which must be the ORIGINAL channel level, not the
     lowered one, or lowering the level would switch the carve off.
 
-    `surface_target` is that shaped level raster. After the weighted trench pull,
-    a river sample still standing just above it is lowered to the waterline. This
-    is a dry-band guard, not permission to flatten a cliff: it uses the same bank
-    tolerance as the ordinary carve. An earlier unconditional form cut order-7
-    buffer pixels 30-40 m down where the rasterised strip lapped onto a steep bank.
+    `surface_target` is that shaped level raster, which can stand below the scanned
+    water (the downhill shaping carries a level past a flight seam where the scan
+    steps up). The channel's scanned water, ground within SCANNED_WATER_TOL_M of
+    `level`, is cut to the trench below the shaped level, so a held-down river keeps
+    its depth instead of lying flat on the waterline. Only within the bank
+    tolerance of the shaped level, so a cliff the strip lapped onto is never cut.
+    A bar or bank standing higher than the scanned water keeps the ordinary carve
+    and renders dry.
 
     `order` is the per-pixel stream order (`WaterGrid.weight`). Returns a copy.
     """
@@ -986,7 +992,7 @@ def carve_river_beds(
     with np.errstate(invalid="ignore", divide="ignore"):
         frac = _smoothstep(dist / np.maximum(ref, 1e-6))
     weight = frac
-    cut = depth_max * frac
+    cut = cut_full = depth_max * frac
 
     # Stop at the waterline. `e` is how far this sample stands above its channel's
     # water level; the trench is cut in FULL while that is within the bank
@@ -1012,8 +1018,11 @@ def carve_river_beds(
         out[sel] = np.minimum(out[sel], pulled).astype(out.dtype)
     if surface_target is not None:
         surf = np.asarray(surface_target, dtype=np.float32)
-        above = height_m.astype(np.float32) - surf
-        sel = (is_river & np.isfinite(surf) & (out > surf) &
-               (above <= max(float(bank_tolerance_m), 0.0)))
-        out[sel] = surf[sel].astype(out.dtype)
+        h0 = height_m.astype(np.float32)
+        sel = (is_river & np.isfinite(surf) & (out > surf - cut_full) &
+               (h0 - surf <= max(float(bank_tolerance_m), 0.0)))
+        if level is not None:
+            lv = np.asarray(level, dtype=np.float32)
+            sel &= ~(h0 > lv + SCANNED_WATER_TOL_M)
+        out[sel] = (surf[sel] - cut_full[sel]).astype(out.dtype)
     return out
