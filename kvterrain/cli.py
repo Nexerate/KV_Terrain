@@ -288,6 +288,25 @@ def cmd_process(a):
               + ", ".join(f"{k} {v:.1f}s" for k, v in slowest))
 
 
+def cmd_harness(a):
+    from . import crop as kvcrop, exports as kvexports, harness as kvharness
+
+    exp = kvexports.load(a.export)
+    if a.crop:
+        at = tuple(a.at) if a.at else None
+        out = os.path.join(kvexports.DEFAULT_ROOT, kvcrop.crop_name(exp, a.crop, at))
+        if a.rebuild_crop or not os.path.isfile(os.path.join(out, kvexports.MANIFEST_NAME)):
+            print(f"processing a {a.crop}x{a.crop}-tile crop into {out}")
+            exp = kvcrop.make_crop(exp, out, tiles=a.crop, at=at, progress=_bar("crop"))
+            print()
+        else:
+            exp = kvexports.load(out)
+    res = kvharness.run_suite(exp.root, a.jobs or None,
+                              terraform=a.terraform or kvharness.DEFAULT_TERRAFORM,
+                              parallel=a.parallel, on_line=print)
+    sys.exit(0 if res.ok else 1)
+
+
 def cmd_build(a):
     """Fetch and process in one pass, storing nothing in between.
 
@@ -934,7 +953,7 @@ def _add_process_args(p):
                         "rivers.bin is the runtime format)")
 
 
-def main(argv=None):
+def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="kvterrain",
         description="Kartverket height (+ NVE water) -> Unity quad-tree terrain. "
@@ -1082,7 +1101,32 @@ def main(argv=None):
                     help="use only lakes already in the cache (no DTM downloads)")
     cl.set_defaults(func=cmd_calibrate_lake_beds)
 
-    a = p.parse_args(argv)
+    hn = sub.add_parser("harness",
+                        help="run Terraform's offline harnesses on an export, or on a "
+                             "crop of it processed from the same dataset")
+    hn.add_argument("--export", required=True, dest="export")
+    hn.add_argument("jobs", nargs="*",
+                    help="harness jobs (default: all); see Tools/Harnesses~/run-suite.sh")
+    hn.add_argument("--crop", type=int, default=None, metavar="TILES",
+                    help="run on a TILES x TILES crop (a power of two), processed into the "
+                         "exporter's exports folder as <export>-crop<TILES>@<x>,<y> "
+                         "unless it is there")
+    hn.add_argument("--at", type=int, nargs=2, default=None, metavar=("X", "Y"),
+                    help="the crop's north-west tile, counted from the export's "
+                         "north-west (default: the middle)")
+    hn.add_argument("--rebuild-crop", action="store_true", dest="rebuild_crop",
+                    help="process the crop again even when it exists")
+    hn.add_argument("--terraform", default=None,
+                    help="the Terraform folder (Assets/Terraform)")
+    hn.add_argument("--parallel", type=int, default=4,
+                    help="jobs run at once")
+    hn.set_defaults(func=cmd_harness)
+
+    return p
+
+
+def main(argv=None):
+    a = build_parser().parse_args(argv)
     a.func(a)
 
 
