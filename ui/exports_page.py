@@ -16,6 +16,7 @@ Three questions it answers:
 """
 from __future__ import annotations
 
+import os
 
 import numpy as np
 import streamlit as st
@@ -227,6 +228,74 @@ def _checks(exp: kvexports.Export) -> None:
         st.dataframe(df, width="stretch", hide_index=True)
 
 
+def _harnesses(exp: kvexports.Export) -> None:
+    from kvterrain import crop as kvcrop, harness as kvharness
+
+    st.caption("Terraform's offline harnesses (`Tools/Harnesses~/run-suite.sh`) on this "
+               "export or on a crop of it. Most of their time is rebuilding the whole "
+               "export's hierarchy once per edit they check, so a crop of a few tiles "
+               "gives the same checks in a fraction of the time. A crop is processed "
+               "from this export's dataset with the default settings, into the "
+               "exporter's exports folder, and kept for the next run.")
+    terraform = st.text_input("Terraform folder", key="harness_terraform",
+                              value=kvharness.DEFAULT_TERRAFORM)
+    try:
+        all_jobs = kvharness.list_jobs(terraform)
+    except Exception as e:      # noqa: BLE001
+        st.error(str(e))
+        return
+
+    lx, ly = exp.leaf_tiles
+    whole = st.radio("Run on", ["A crop", "The whole export"], horizontal=True,
+                     key="harness_scope") == "The whole export"
+    if not whole:
+        sizes = [t for t in (4, 8, 16, 32, 64) if t <= min(lx, ly)]
+        tiles = st.select_slider("Crop size (tiles)", sizes, key="harness_tiles",
+                                 value=8 if 8 in sizes else sizes[0])
+        c1, c2 = st.columns(2)
+        tx = c1.number_input("North-west tile, x", 0, lx - tiles, (lx - tiles) // 2,
+                             key="harness_tx")
+        ty = c2.number_input("North-west tile, y (from the north)", 0, ly - tiles,
+                             (ly - tiles) // 2, key="harness_ty")
+        at = (int(tx), int(ty))
+        out = os.path.join(kvexports.DEFAULT_ROOT, kvcrop.crop_name(exp, tiles, at))
+        built = os.path.isfile(os.path.join(out, kvexports.MANIFEST_NAME))
+        st.write(f"Crop folder: `{out}` ({'built' if built else 'processed on the first run'})")
+        rebuild = built and st.checkbox("Process the crop again (after an exporter change)",
+                                        key="harness_rebuild")
+    jobs = st.multiselect("Jobs", all_jobs, default=all_jobs, key="harness_jobs")
+    parallel = st.slider("Jobs at once", 1, os.cpu_count() or 4, min(4, os.cpu_count() or 4),
+                         key="harness_parallel",
+                         help="A whole 128x128-tile export needs several GB per job.")
+    if not st.button("Run harnesses", key="harness_go", disabled=not jobs):
+        return
+
+    target = exp
+    if not whole:
+        if rebuild or not built:
+            bar = st.progress(0.0, text="processing the crop…")
+            target = kvcrop.make_crop(exp, out, tiles=tiles, at=at,
+                                      progress=lambda f, m: bar.progress(min(f, 1.0), text=m))
+            bar.empty()
+        else:
+            target = kvexports.load(out)
+    lines: list = []
+    box = st.empty()
+
+    def on_line(line: str) -> None:
+        lines.append(line)
+        box.code("\n".join(lines[-30:]))
+
+    with st.spinner(f"running {len(jobs)} jobs on {target.name}…"):
+        res = kvharness.run_suite(target.root, jobs, terraform=terraform,
+                                  parallel=parallel, on_line=on_line)
+    (st.success if res.ok else st.error)(res.summary or "The suite printed no summary.")
+    if res.jobs:
+        import pandas as pd
+        st.dataframe(pd.DataFrame([vars(j) for j in res.jobs]),
+                     width="stretch", hide_index=True)
+
+
 def _files(exp: kvexports.Export) -> None:
     import pandas as pd
     rows = [{"file": n, "bytes": b, "size": W.fmt_bytes(b)} for n, b in exp.files()]
@@ -264,16 +333,19 @@ def render() -> None:
 
     _summary_card(exp)
 
-    tabs = st.tabs(["Preview", "Checks", "Settings used", "Files", "manifest.json"])
+    tabs = st.tabs(["Preview", "Checks", "Terraform harnesses", "Settings used", "Files",
+                    "manifest.json"])
     with tabs[0]:
         _previews(exp)
     with tabs[1]:
         _checks(exp)
     with tabs[2]:
-        _settings(exp)
+        _harnesses(exp)
     with tabs[3]:
-        _files(exp)
+        _settings(exp)
     with tabs[4]:
+        _files(exp)
+    with tabs[5]:
         st.json(exp.manifest)
 
     W.attribution_footer()
