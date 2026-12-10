@@ -473,6 +473,9 @@ def describe_atlases(man: dict, files: dict) -> None:
             if isinstance(lab, dict):
                 lab["atlas_format"] = FORMAT
                 lab["bytes"] = int(size)
+        elif kind == "forest" and isinstance(man.get("forest"), dict):
+            man["forest"]["atlas_format"] = FORMAT
+            man["forest"]["bytes"] = int(size)
         elif kind == "flowdir" and isinstance(man.get("flow_direction"), dict):
             man["flow_direction"].update(flowdir_layout(int(size)))
 
