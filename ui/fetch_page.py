@@ -54,7 +54,7 @@ def render() -> None:
         source_kind = "DTM" if source_kind.startswith("DTM") else "DOM"
 
         spacing_m = st.number_input(
-            "Leaf spacing (m / texel)", 0.25, 50.0, 5.0, 0.25,
+            "Leaf spacing (m / texel)", 0.25, 50.0, 4.0, 0.25,
             help="The finest LOD in the export, and the lattice everything else is "
                  "derived from. Don't request finer than the native data "
                  "(DTM1 = 1 m). This is the one setting you cannot change later "

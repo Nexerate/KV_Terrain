@@ -235,11 +235,11 @@ stage timings.
 ```bash
 # stage one: fetch a region into data/datasets/<name>/
 python -m kvterrain.cli fetch --bbox 8.30 61.28 8.55 61.40 \
-    --spacing 5 --source DTM
+    --spacing 4 --source DTM
 
 # tighter on disk, still lossless (the default); --compress mm halves it again
 python -m kvterrain.cli fetch --bbox 8.30 61.28 8.55 61.40 \
-    --spacing 5 --compress lossless
+    --spacing 4 --compress lossless
 
 # what have I already got?
 python -m kvterrain.cli datasets
@@ -262,10 +262,10 @@ python -m kvterrain.cli process --dataset lierne --out ./out --tile-cells 256
 
 # both at once, storing nothing in between (the old single-pass build)
 python -m kvterrain.cli build --bbox 8.30 61.28 8.55 61.40 \
-    --spacing 5 --out ./out --source DTM --water
+    --spacing 4 --out ./out --source DTM --water
 
 # offline synthetic dry-run of the whole thing (no network)
-python -m kvterrain.cli fetch --bbox 8.30 61.28 8.55 61.40 --spacing 5 --demo
+python -m kvterrain.cli fetch --bbox 8.30 61.28 8.55 61.40 --spacing 4 --demo
 python -m kvterrain.cli process --dataset demo --out ./out
 ```
 
@@ -474,7 +474,9 @@ check the live Swagger page and adjust `ost`/`nord`/`koordsys` in
   `<dataset root>/.fetch-cache/<key>/` as they arrive; running the same fetch again
   reads them back, and the cache is deleted once the dataset is written.
 - **DTM1 / DOM1 are 1 m** national coverage — don't set `--spacing` below ~1 m or
-  you're just paying to interpolate. 5 m is a sensible default for terrain.
+  you're just paying to interpolate. The default is 4 m: Terraform draws one unit as one
+  metre with quad cells of 4, 8, 16 m and up, so a 4 m export's samples land on its vertices
+  at every level. Another spacing still loads, resampled.
 - No API key; open data. Be polite with concurrency: the default of 4 in flight is
   enough to hide one slow response behind the others.
 
