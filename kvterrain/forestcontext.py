@@ -22,7 +22,9 @@ lattice origin), each measured over the SR16 pixels within about WINDOW_M:
 
 A ceiling is only known where the window holds land above it that the species
 does not grow on. Elsewhere the species reaches the top of the local land, and
-the ceiling is the higher of that and the export-wide one. Floors mirror that. A sample with no forest in its window takes the record
+the ceiling is the higher of that and the export-wide one. Floors mirror that,
+counting only other forest below the species: open ground under a forest is a
+lake, a bog or a farm. A sample with no forest in its window takes the record
 of the nearest sample that has some.
 """
 
@@ -151,7 +153,11 @@ def build(plan: core.GridPlan, heights: np.ndarray, sr16: dict, block: dict) -> 
     ceiling, wide_ceiling = _limits(kinds, land, share, bin0, NO_CEILING)
     # A floor is the ceiling of the same histograms turned upside down.
     top = bin0 + bins * BIN_M
-    floor, wide_floor = _limits(kinds[..., ::-1], land[..., ::-1], share, -top, -NO_FLOOR)
+    # Below a species only other forest counts: open ground under a forest is a
+    # lake, a bog or a farm, not the species' lower limit.
+    forest_hist = kinds.sum(axis=0)
+    floor, wide_floor = _limits(kinds[..., ::-1], forest_hist[..., ::-1], share, -top,
+                                -NO_FLOOR)
     floor, wide_floor = -floor, -wide_floor
     total = counts.sum(axis=(1, 2))
     summary = {"share": [float(v) for v in total / max(total.sum(), 1e-12)],

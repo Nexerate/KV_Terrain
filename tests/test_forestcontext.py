@@ -121,3 +121,12 @@ def test_process_writes_it_and_it_reads_back(tmp_path):
     np.testing.assert_array_equal(
         back["records"], forestcontext.build(plan, heights, layers, block)[0])
     assert man["export_wide"]["ceiling_m"] == [500, 700, 900]
+
+
+def test_open_ground_below_a_forest_is_not_its_floor():
+    # A lake fills everything under 300 m; spruce grows from its shore to 900 m.
+    plan, heights, layers, block = _world(
+        lambda e, x, y: np.where((e >= 300) & (e < 900), 1, 0))
+    rec, wide = forestcontext.build(plan, heights, layers, block)
+    assert (rec["floor_m"][..., 0] == forestcontext.NO_FLOOR).all()
+    assert wide["floor_m"][0] == forestcontext.NO_FLOOR and wide["ceiling_m"][0] == 900
