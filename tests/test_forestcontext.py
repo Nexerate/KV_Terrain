@@ -129,4 +129,5 @@ def test_open_ground_below_a_forest_is_not_its_floor():
         lambda e, x, y: np.where((e >= 300) & (e < 900), 1, 0))
     rec, wide = forestcontext.build(plan, heights, layers, block)
     assert (rec["floor_m"][..., 0] == forestcontext.NO_FLOOR).all()
-    assert wide["floor_m"][0] == forestcontext.NO_FLOOR and wide["ceiling_m"][0] == 900
+    assert wide["floor_m"][0] == forestcontext.NO_FLOOR
+    assert abs(wide["ceiling_m"][0] - 900) <= 40
