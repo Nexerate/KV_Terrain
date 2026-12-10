@@ -302,12 +302,13 @@ def read_layers(rasters: dict, window: Window) -> dict:
 
 
 def merge(parts: list) -> dict:
-    """The union of several counties' layers: each pixel from the county whose
-    species is valid there. Counties do not overlap."""
+    """The union of several counties' layers: each pixel of each layer from the
+    county that has it. Counties do not overlap, and a pixel can have some layers
+    and not others."""
     merged = {k: v.copy() for k, v in parts[0].items()}
     for p in parts[1:]:
-        take = (merged["species"] == NODATA) & (p["species"] != NODATA)
         for k in merged:
+            take = (merged[k] == NODATA) & (p[k] != NODATA)
             merged[k][take] = p[k][take]
     return merged
 

@@ -215,3 +215,13 @@ def test_a_county_without_sr16_is_an_error(monkeypatch):
                         lambda plan, session=None: [("5501", "Tromsø")])
     with pytest.raises(RuntimeError, match="not offered"):
         forest.counties(_plan(), session=FakeNibio({}))
+
+
+def test_merge_takes_each_layer_where_its_county_has_it():
+    # A pixel with a height but no species must not be lost to the other county.
+    nd = forest.NODATA
+    a = {"species": np.array([[nd, 1]]), "dominant_height_dm": np.array([[150, 120]])}
+    b = {"species": np.array([[nd, nd]]), "dominant_height_dm": np.array([[nd, nd]])}
+    m = forest.merge([b, a])
+    np.testing.assert_array_equal(m["species"], [[nd, 1]])
+    np.testing.assert_array_equal(m["dominant_height_dm"], [[150, 120]])
