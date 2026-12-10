@@ -3,7 +3,7 @@ kvterrain command-line interface.
 
 The tool comes apart at the dataset boundary, and so does this CLI:
 
-    kvterrain fetch    --bbox ... --spacing 5          # network -> data/datasets/<name>
+    kvterrain fetch    --bbox ... --spacing 4          # network -> data/datasets/<name>
     kvterrain datasets                                 # what have I already fetched?
     kvterrain process  --dataset <name> --out out/     # dataset -> the Unity export
 
@@ -242,7 +242,7 @@ def cmd_datasets(a):
     found = ds_mod.list_datasets(root)
     if not found:
         print(f"no datasets in {root}\n\nfetch one:  kvterrain fetch --bbox "
-              f"LONMIN LATMIN LONMAX LATMAX --spacing 5")
+              f"LONMIN LATMIN LONMAX LATMAX --spacing 4")
         return
     print(f"{len(found)} dataset(s) in {root}\n")
     for d in found:
@@ -743,9 +743,10 @@ def _add_area_args(p):
     """What defines the lattice — i.e. what forces a new fetch if you change it."""
     p.add_argument("--bbox", nargs=4, type=float, required=True,
                    metavar=("LONMIN", "LATMIN", "LONMAX", "LATMAX"))
-    p.add_argument("--spacing", type=float, default=5.0,
-                   help="leaf sample spacing in metres — the finest LOD. Don't ask "
-                        "for finer than the native data (DTM1 = 1 m).")
+    p.add_argument("--spacing", type=float, default=4.0,
+                   help="leaf sample spacing in metres — the finest LOD. The default of "
+                        "4 m puts every level's samples on Terraform's quad vertices. "
+                        "Don't ask for finer than the native data (DTM1 = 1 m).")
     p.add_argument("--tile-cells", type=int, default=128, dest="tile_cells",
                    help="cells per tile edge (samples = cells + 1). Used to pad the "
                         "region out to whole power-of-two tiles; a fetched dataset "

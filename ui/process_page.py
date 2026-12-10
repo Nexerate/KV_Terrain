@@ -696,7 +696,7 @@ def render() -> None:
     datasets = ds_mod.list_datasets(root)
     if not datasets:
         st.info(f"No datasets in `{root}`. Fetch one on the **Fetch** page first — "
-                f"or run `kvterrain fetch --bbox … --spacing 5 --demo` for a "
+                f"or run `kvterrain fetch --bbox … --spacing 4 --demo` for a "
                 f"synthetic one to try this page on.")
         W.attribution_footer()
         return
