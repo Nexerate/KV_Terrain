@@ -18,6 +18,11 @@ edge; height and stems average only the forest pixels. A sample is forest where
 forest pixels hold at least half its weight, so a blurred coarse level keeps the
 forest's edges, and its species is the one with the most weight. A coarse level first blurs SR16 to its own spacing, so a
 sample stands for the ground it covers rather than one point in it.
+
+Levels finer than SR16 itself would only repeat it, and they are most of the
+tiles. Every level below `finest_level` (the finest whose spacing is at least
+SR16's pixel) is written as empty tiles, which keeps the tile index every atlas
+shares; a reader takes those levels from `finest_level`.
 """
 
 from __future__ import annotations
@@ -80,6 +85,15 @@ def encode(planes: Planes, rows: np.ndarray, cols: np.ndarray) -> np.ndarray:
     return out
 
 
+def finest_level(plan: core.GridPlan, pixel_m: float) -> int:
+    """The finest level whose sample spacing is at least SR16's pixel, or the
+    coarsest level when none is."""
+    lvl = 0
+    while lvl < plan.num_levels - 1 and plan.spacing_m * (1 << lvl) < pixel_m:
+        lvl += 1
+    return lvl
+
+
 def export_forest_atlas(plan: core.GridPlan, sr16: dict, block: dict,
                         out_dir: str) -> dict:
     """Write `forest.atlas` for `plan` from the dataset's SR16 layers `sr16` and
@@ -92,12 +106,18 @@ def export_forest_atlas(plan: core.GridPlan, sr16: dict, block: dict,
     tile_count = core.atlas_tile_count(plan.leaf_tiles_x, plan.leaf_tiles_y,
                                        plan.num_levels)
     path = os.path.join(out_dir, FOREST_FILE)
+    finest = finest_level(plan, px)
+    empty = bytes(core.atlas_tile_bytes(TS, BYTES_PER_SAMPLE))
     with tilepack.TileWriter(path, tile_count, core.atlas_tile_bytes(TS, BYTES_PER_SAMPLE),
                              BYTES_PER_SAMPLE) as w:
         for lvl in range(plan.num_levels):
             sp = plan.spacing_m * (1 << lvl)
-            planes = Planes(sr16, 0.5 * sp / px if sp > px else 0.0)
             tiles_x, tiles_y = core.tiles_at_level(plan.leaf_tiles_x, plan.leaf_tiles_y, lvl)
+            if lvl < finest:
+                for _ in range(tiles_x * tiles_y):
+                    w.write(empty)
+                continue
+            planes = Planes(sr16, 0.5 * sp / px if sp > px else 0.0)
             SY = tiles_y * TC + 1
             cols = (plan.origin_x + np.arange(tiles_x * TC + 1) * sp - x0) / px - 0.5
             for ty in range(tiles_y):
@@ -112,6 +132,7 @@ def export_forest_atlas(plan: core.GridPlan, sr16: dict, block: dict,
         "bytes": os.path.getsize(path),
         "dtype": "u8x4",
         "row_order": "north_to_south",
+        "finest_level": finest,
         "encoding": {
             "species": {"byte": 0, "codes": {"0": "none", **{str(k): v for k, v in SPECIES.items()}}},
             "crown_cover_pct": {"byte": 1},

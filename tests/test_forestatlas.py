@@ -77,33 +77,33 @@ def test_manifest_names_the_forest_atlas_and_it_checks_out(export):
     assert rep["ok"] and not forest_entry["short_reads"]
 
 
-def test_leaf_samples_sit_where_the_stand_is(export):
-    leaf = _level(export, 0)
+def test_levels_finer_than_sr16_are_empty(export):
+    assert export.manifest["forest"]["finest_level"] == 2
+    assert not _level(export, 0).any() and not _level(export, 1).any()
+
+
+def test_finest_samples_sit_where_the_stand_is(export):
+    leaf = _level(export, 2)
     inside = (2, 80, 200 // forestatlas.HEIGHT_DM_PER_CODE,
               1000 // forestatlas.STEMS_PER_CODE)
-    assert _at(leaf, 400130, 6701150) == inside
-    assert _at(leaf, 400070, 6701210) == inside
+    assert _at(leaf, 400120, 6701160, 20.0) == inside
+    assert _at(leaf, 400100, 6701200, 20.0) == inside
     # Two pixels clear of the stand on every side: no forest.
-    for x, y in [(400010, 6701150), (400240, 6701150),
-                 (400130, 6701265), (400130, 6701040)]:
-        assert _at(leaf, x, y) == (0, 0, 0, 0)
+    for x, y in [(400000, 6701160), (400260, 6701160),
+                 (400120, 6701300), (400120, 6701020)]:
+        assert _at(leaf, x, y, 20.0) == (0, 0, 0, 0)
 
 
 def test_cover_fades_across_the_edge_and_height_does_not(export):
-    leaf = _level(export, 0)
-    # The stand's west edge is x = 400048; a sample on it is half forest.
-    edge = _at(leaf, 400050, 6701150)
+    leaf = _level(export, 2)
+    # The stand's west edge is x = 400048; this sample is 12 m inside it.
+    edge = _at(leaf, 400060, 6701160, 20.0)
     assert edge[0] == 2 and 20 < edge[1] < 80
     assert edge[2] == 100 and edge[3] == 50
 
 
-def test_coarse_levels_keep_the_stand(export):
-    for lvl in (1, 2):
-        sp = 5.0 * (1 << lvl)
-        level = _level(export, lvl)
-        mid = _at(level, 400130, 6701150, sp)
-        assert mid[0] == 2 and mid[1] > 40
-        assert _at(level, 400640, 6700640, sp) == (0, 0, 0, 0)
+def test_ground_far_from_the_stand_has_no_forest(export):
+    assert _at(_level(export, 2), 400640, 6700640, 20.0) == (0, 0, 0, 0)
 
 
 def test_no_forest_atlas_without_forest(tmp_path):
@@ -116,10 +116,8 @@ def test_no_forest_atlas_without_forest(tmp_path):
     assert exp.atlas_path("forest") is None and "forest" not in exp.manifest
 
 
-def test_coarse_levels_do_not_spread_forest_past_its_edge(export):
-    # Forest covers 100 of 84 x 84 SR16 pixels; no level should make it much more.
+def test_blurring_does_not_spread_forest_past_its_edge(export):
+    # Forest covers 100 of 84 x 84 SR16 pixels; the atlas should not make it much more.
     stand_m2 = 100 * 16 * 16
-    for lvl in range(3):
-        sp = 5.0 * (1 << lvl)
-        forest_m2 = (_level(export, lvl)[..., 0] > 0).sum() * sp * sp
-        assert forest_m2 < 1.3 * stand_m2
+    forest_m2 = (_level(export, 2)[..., 0] > 0).sum() * 20.0 * 20.0
+    assert forest_m2 < 1.3 * stand_m2
