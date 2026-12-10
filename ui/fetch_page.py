@@ -95,6 +95,14 @@ def render() -> None:
                  "it exists so the raster burn upgrades trunk-river size class.")
 
         st.divider()
+        st.subheader("Forest (NIBIO)")
+        want_forest = st.toggle(
+            "Fetch SR16 forest rasters", value=True,
+            help="Species, crown cover, dominant height and stem count on NIBIO's "
+                 "16 m grid, read from the county files under the region. "
+                 "`kvterrain fetch-forest` adds them to a dataset later.")
+
+        st.divider()
         st.subheader("Storage")
         modes = list(ds_mod.COMPRESSION_MODES)
         compression = st.selectbox(
@@ -271,6 +279,7 @@ def render() -> None:
                 workers=fetch_workers,
                 include_water=want_water,
                 include_main_rivers=main_rivers,
+                include_forest=want_forest,
                 compression=compression,
                 demo=demo,
                 progress=on_progress,

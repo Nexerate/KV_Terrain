@@ -25,8 +25,16 @@ reconstruction, no seed-fill.
 > are now exported for in-place runtime edits.
 > in [`WATER_REDESIGN.md`](WATER_REDESIGN.md).
 
+A fetch also reads NIBIO's SR16 forest resource map under the region (on by
+default, `--no-forest` to skip; `kvterrain fetch-forest --dataset <name>` adds it
+to a dataset fetched before): species, crown cover, dominant height and stems per
+hectare on SR16's 16 m grid, stored as fetched in the dataset's `forest/sr16.npz`.
+NIBIO serves one zip per county; the fetch reads only the rows under the region,
+by HTTP range, from each county the region touches.
+
 Height data © Kartverket, licensed **CC BY 4.0**. Water data © **NVE** (Elvenett /
-Innsjødatabase). Attribute "© Kartverket" and "© NVE" in anything you ship.
+Innsjødatabase). Forest data © **NIBIO** (SR16, NLOD 2.0). Attribute "© Kartverket",
+"© NVE" and "© NIBIO" in anything you ship.
 
 ---
 

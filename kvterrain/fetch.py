@@ -21,7 +21,8 @@ network:
 * DTM vs DOM (a different ImageServer);
 * `max_fetch_px` (how the region is chunked into exportImage requests) and
   `workers` (how many of those run at once);
-* whether to pull the `hovedelv` layer at all (a second, separate NVE query).
+* whether to pull the `hovedelv` layer at all (a second, separate NVE query);
+* whether to pull NIBIO's SR16 forest rasters (`kvterrain.forest`).
 
 NVE's lake surveys (depth contours, spot depths, max/mean depth) come with the
 water. They are raw data like the rest, so they belong here; how a lake bed is
@@ -52,7 +53,8 @@ dataset is written. On 2026-09-29 hoydedata.no was answering 512-2048 px request
 in 30-110 s, with a 502 from its proxy on some of them (the same Lierne fetch took
 43 s on 2026-09-01 and 1 917 s that day), which is what this is for.
 
-Data © Kartverket (CC BY 4.0) and © NVE (Elvenett / Innsjødatabase).
+Data © Kartverket (CC BY 4.0), © NVE (Elvenett / Innsjødatabase) and © NIBIO
+(SR16, NLOD 2.0).
 """
 
 from __future__ import annotations
@@ -172,6 +174,7 @@ def run_fetch(
     workers: int = core.DEFAULT_FETCH_WORKERS,
     include_water: bool = True,
     include_main_rivers: bool = True,
+    include_forest: bool = True,
     compression: str = ds_mod.DEFAULT_COMPRESSION,
     demo: bool = False,
     session=None,
@@ -264,6 +267,16 @@ def run_fetch(
                 plan, session=session,
                 progress=lambda f, msg: water_progress(0, 0, msg))
         seconds_water = time.time() - t0
+
+    # ---- phase 3: the SR16 forest rasters ---------------------------------- #
+    sr16 = None
+    seconds_forest = 0.0
+    if include_forest and not demo:
+        t0 = time.time()
+        from . import forest as kvforest
+        sr16 = kvforest.fetch_sr16(plan, session=session,
+                                   progress=lambda f, msg: emit(0.95, msg))
+        seconds_forest = time.time() - t0
     emit(0.97, "writing dataset")
 
     # ---- write -------------------------------------------------------------- #
@@ -297,6 +310,7 @@ def run_fetch(
         rivers=rivers, main_rivers=main_rivers, lakes=lakes,
         bathymetry=bathymetry,
         n50=n50_rivers,
+        forest=sr16,
         include_water=include_water,
         include_main_rivers=include_main_rivers,
         compression=compression,
@@ -311,12 +325,14 @@ def run_fetch(
             "source": source_kind,
             "include_water": bool(include_water),
             "include_main_rivers": bool(include_main_rivers),
+            "include_forest": bool(include_forest and not demo),
             "leaf_tiles_at_fetch": [plan.leaf_tiles_x, plan.leaf_tiles_y],
             "num_levels_at_fetch": plan.num_levels,
         },
         extra={"timing": {
             "seconds_heights": round(seconds_heights, 2),
             "seconds_water": round(seconds_water, 2),
+            "seconds_forest": round(seconds_forest, 2),
             "height_requests": fetch_stats,
         }},
     )
@@ -363,6 +379,20 @@ def fetch_n50_into(ds: ds_mod.Dataset, *, session=None,
 
     raw = kvn50.fetch_n50_rivers(ds.plan(), session=session, progress=progress)
     out = ds_mod.write_n50(ds, raw)
+    if progress:
+        progress(1.0, "done")
+    return out
+
+
+def fetch_forest_into(ds: ds_mod.Dataset, *, session=None,
+                      progress: Optional[Progress] = None) -> ds_mod.Dataset:
+    """Fetch NIBIO's SR16 forest rasters for an existing dataset's region and add
+    them, leaving everything else untouched. For datasets fetched before forest
+    was part of a fetch; a fresh fetch already includes it."""
+    from . import forest as kvforest
+
+    sr16 = kvforest.fetch_sr16(ds.plan(), session=session, progress=progress)
+    out = ds_mod.write_forest(ds, sr16)
     if progress:
         progress(1.0, "done")
     return out

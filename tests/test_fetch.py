@@ -101,7 +101,7 @@ def test_a_successful_fetch_deletes_its_resume_cache(tmp_path, monkeypatch):
     monkeypatch.setattr(kvfetch, "live_height_fetcher",
                         lambda kind, session=None: world)
     res = kvfetch.run_fetch(plan, name="t", root=str(tmp_path), server_url=SERVER,
-                            include_water=False, make_preview=False, auto_name=False,
+                            include_water=False, include_forest=False, make_preview=False, auto_name=False,
                             max_fetch_px=64)
     assert np.array_equal(res.dataset.heights(), _whole(plan))
     cache = kvfetch.cache_dir_for(str(tmp_path), plan, SERVER)
