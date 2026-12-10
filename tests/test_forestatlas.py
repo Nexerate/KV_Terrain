@@ -114,3 +114,12 @@ def test_no_forest_atlas_without_forest(tmp_path):
     process.process_dataset(d, str(tmp_path / "export"))
     exp = exports.load(str(tmp_path / "export"))
     assert exp.atlas_path("forest") is None and "forest" not in exp.manifest
+
+
+def test_coarse_levels_do_not_spread_forest_past_its_edge(export):
+    # Forest covers 100 of 84 x 84 SR16 pixels; no level should make it much more.
+    stand_m2 = 100 * 16 * 16
+    for lvl in range(3):
+        sp = 5.0 * (1 << lvl)
+        forest_m2 = (_level(export, lvl)[..., 0] > 0).sum() * sp * sp
+        assert forest_m2 < 1.3 * stand_m2

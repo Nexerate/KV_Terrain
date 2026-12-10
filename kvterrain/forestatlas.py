@@ -14,8 +14,9 @@ Four bytes a sample:
 
 SR16 is a 16 m grid, so a sample is interpolated from the pixels round it: crown
 cover counts a pixel without forest as 0, so cover fades out across a forest
-edge; height and stems average only the forest pixels; species is the species
-with the most weight. A coarse level first blurs SR16 to its own spacing, so a
+edge; height and stems average only the forest pixels. A sample is forest where
+forest pixels hold at least half its weight, so a blurred coarse level keeps the
+forest's edges, and its species is the one with the most weight. A coarse level first blurs SR16 to its own spacing, so a
 sample stands for the ground it covers rather than one point in it.
 """
 
@@ -71,7 +72,7 @@ def encode(planes: Planes, rows: np.ndarray, cols: np.ndarray) -> np.ndarray:
         stems = np.where(weight > 0, sample(planes.stems) / weight, 0.0)
 
     out = np.zeros(rr.shape + (BYTES_PER_SAMPLE,), np.uint8)
-    out[..., 0] = np.where(kinds.max(axis=0) > 0, kinds.argmax(axis=0) + 1, 0)
+    out[..., 0] = np.where(kinds.sum(axis=0) >= 0.5, kinds.argmax(axis=0) + 1, 0)
     out[..., 1] = np.clip(np.rint(sample(planes.cover)), 0, 100)
     out[..., 2] = np.clip(np.rint(height / HEIGHT_DM_PER_CODE), 0, 255)
     out[..., 3] = np.clip(np.rint(stems / STEMS_PER_CODE), 0, 255)
