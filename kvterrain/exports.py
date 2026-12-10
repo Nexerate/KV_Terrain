@@ -39,10 +39,10 @@ DEFAULT_ROOT = os.path.join(PROJECT_ROOT, "exports")
 MANIFEST_NAME = "manifest.json"
 
 # The atlases, in the order a reader most wants them.
-ATLAS_KINDS = ("height", "surface", "water_id", "labels", "flowdir")
+ATLAS_KINDS = ("height", "surface", "water_id", "labels", "flowdir", "forest")
 _ATLAS_KEYS = {"height": "height_file", "surface": "surface_file",
                "water_id": "water_id_file", "labels": "labels_file",
-               "flowdir": "flowdir_file"}
+               "flowdir": "flowdir_file", "forest": "forest_file"}
 _DTYPE_BY_BYTES = {1: "u1", 2: "<u2", 4: "<u4"}
 
 

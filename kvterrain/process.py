@@ -1542,6 +1542,17 @@ def process_dataset(
         stage_cache=stage_cache,
     )
 
+    if ds.has_forest:
+        from . import forestatlas
+        stage(1.0, "resampling the SR16 forest")
+        fb = forestatlas.export_forest_atlas(plan, ds.forest_sr16(),
+                                             ds.manifest["forest"], out_dir)
+        res.manifest["atlas"]["forest_file"] = fb["atlas_file"]
+        res.manifest["atlas"]["bytes_per_sample"][fb["atlas_file"]] = \
+            forestatlas.BYTES_PER_SAMPLE
+        _note_atlas_file(res.manifest, fb["atlas_file"], fb["bytes"])
+        res.manifest["forest"] = fb
+
     # Record which dataset this came from, so an export can always be traced back
     # to the fetch it was built from (and reproduced from it). Slug, not path:
     # `kvterrain process --dataset <slug>` finds it again, while an absolute path
