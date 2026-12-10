@@ -141,6 +141,7 @@ def cmd_fetch(a):
         workers=a.fetch_workers,
         include_water=a.water,
         include_main_rivers=not a.no_main_rivers,
+        include_forest=a.forest,
         compression=a.compress or ds_mod.DEFAULT_COMPRESSION,
         demo=a.demo,
         progress=_bar("fetch"),
@@ -197,6 +198,20 @@ def cmd_fetch_n50(a):
     n = d.manifest["water"]["n50"]
     print(f"dataset {d.name!r}: {n['count']} N50 river features {n['counts']} from "
           f"{', '.join(m[1] for m in n['municipalities'])}")
+
+
+def cmd_fetch_forest(a):
+    """Add NIBIO SR16 forest rasters to a dataset fetched before they were part of a
+    fetch."""
+    from . import fetch as kvfetch
+
+    d = _resolve_dataset(a.dataset, a.root)
+    d = kvfetch.fetch_forest_into(d, progress=_bar("SR16"))
+    print()
+    f = d.manifest["forest"]
+    print(f"dataset {d.name!r}: SR16 {f['shape'][1]}x{f['shape'][0]} pixels at "
+          f"{f['pixel_m']:g} m from {', '.join(c[1] for c in f['counties'])}, "
+          f"{f['bytes'] / 1e6:,.1f} MB")
 
 
 def cmd_calibrate_lake_beds(a):
@@ -977,6 +992,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="also fetch the NVE rivers/lakes that intersect the region "
                         "(default: on — the vectors are cheap next to the raster, "
                         "and `process --no-water` can always ignore them later)")
+    f.add_argument("--forest", action=argparse.BooleanOptionalAction, default=True,
+                   help="also fetch NIBIO's SR16 forest rasters under the region "
+                        "(default: on)")
     f.add_argument("--no-main-rivers", action="store_true", dest="no_main_rivers",
                    help="skip the hovedelv layer, which is the second NVE query and "
                         "the only thing that upgrades trunk-river size class")
@@ -1003,6 +1021,14 @@ def build_parser() -> argparse.ArgumentParser:
     fn.add_argument("--dataset", required=True)
     fn.add_argument("--root", default=None)
     fn.set_defaults(func=cmd_fetch_n50)
+
+    ff = sub.add_parser("fetch-forest",
+                        help="add NIBIO SR16 forest rasters to a dataset fetched "
+                             "before they were part of every fetch (heights are not "
+                             "refetched)")
+    ff.add_argument("--dataset", required=True)
+    ff.add_argument("--root", default=None)
+    ff.set_defaults(func=cmd_fetch_forest)
 
     dl = sub.add_parser("datasets", help="list the datasets already fetched")
     dl.add_argument("--root", default=None)

@@ -35,6 +35,10 @@ Layout
                                  "municipalities"}. Absent in datasets fetched
                                  before it existed; rivers then keep their
                                  modelled widths.
+      forest/sr16.npz            NIBIO SR16 forest attributes on SR16's own 16 m
+                                 grid, one array per `forest.LAYERS` entry, as
+                                 fetched. Absent in datasets fetched before it
+                                 existed or with --no-forest.
 
 Design decisions worth knowing
 ------------------------------
@@ -98,6 +102,7 @@ LAKES_NAME = "water/lakes.geojson.gz"
 BATHYMETRY_NAME = "water/bathymetry.geojson.gz"
 BATHYMETRY_KEYS = ("surveys", "contours", "points", "shores")
 N50_NAME = "water/n50_rivers.geojson.gz"
+FOREST_NAME = "forest/sr16.npz"
 
 # Where datasets live by default: project-relative, so a checkout is
 # self-contained and the picker always has one place to look.
@@ -549,6 +554,18 @@ class Dataset:
         return {"features": list(raw.get("features") or []),
                 "municipalities": list(raw.get("municipalities") or [])}
 
+    @property
+    def has_forest(self) -> bool:
+        return bool((self.manifest.get("forest") or {}).get("file"))
+
+    def forest_sr16(self) -> Optional[dict]:
+        """The SR16 layers ({name: array}, on the grid the manifest's `forest`
+        block describes), or None for a dataset without them."""
+        if not self.has_forest:
+            return None
+        with np.load(os.path.join(self.root, FOREST_NAME)) as z:
+            return {k: z[k] for k in z.files}
+
     def preview_path(self) -> Optional[str]:
         p = os.path.join(self.root, PREVIEW_NAME)
         return p if os.path.exists(p) else None
@@ -584,6 +601,7 @@ class Dataset:
             "lakes": w.get("lakes", {}).get("count", 0),
             "lake_surveys": ((w.get("bathymetry") or {}).get("counts") or {}).get("surveys"),
             "n50_river_features": (w.get("n50") or {}).get("count"),
+            "forest_counties": (self.manifest.get("forest") or {}).get("counties"),
             "tile_cells": self.default_tile_cells,
             "valid_tile_cells": lat.valid_tile_cells(),
         }
@@ -676,6 +694,7 @@ def write(
     lakes: Optional[list] = None,
     bathymetry: Optional[dict] = None,
     n50: Optional[dict] = None,
+    forest: Optional[dict] = None,
     include_water: bool = True,
     include_main_rivers: bool = True,
     compression: str = DEFAULT_COMPRESSION,
@@ -757,6 +776,7 @@ def write(
             **height_stats(heights),
         },
         "water": water_block,
+        "forest": _write_forest(dest, forest) if forest is not None else None,
         "preview": {"file": PREVIEW_NAME} if preview_png else None,
     }
     if extra:
@@ -806,6 +826,35 @@ def write_n50(ds: Dataset, n50: dict) -> Dataset:
     water = dict(man.get("water") or {})
     water["n50"] = _write_n50(ds.root, n50)
     man["water"] = water
+    man["bytes_total"] = dir_bytes(ds.root)
+    with open(os.path.join(ds.root, MANIFEST_NAME), "w") as f:
+        json.dump(man, f, indent=2, ensure_ascii=False)
+    return Dataset(root=ds.root, manifest=man)
+
+
+def _write_forest(dest: str, sr16: dict) -> dict:
+    from . import forest as _forest
+    path = os.path.join(dest, FOREST_NAME)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    layers = sr16["layers"]
+    np.savez_compressed(path, **layers)
+    w = sr16["window"]
+    return {"file": FOREST_NAME, "product": "SR16R Skogressurskart 16x16 m",
+            "attribution": _forest.ATTRIBUTION, "license": _forest.LICENSE,
+            "counties": sr16["counties"], "sources": sr16["urls"],
+            "origin_utm": [w.x0, w.y0], "pixel_m": _forest.PIXEL_M,
+            "shape": [w.rows, w.cols], "row_order": "north_to_south",
+            "nodata": _forest.NODATA,
+            "layers": {k: {"attribute": _forest.LAYERS[k], "dtype": str(v.dtype)}
+                       for k, v in layers.items()},
+            "bytes": os.path.getsize(path)}
+
+
+def write_forest(ds: Dataset, sr16: dict) -> Dataset:
+    """Add (or replace) the SR16 forest layers of an EXISTING dataset in place — a
+    fetch-stage write, like `write_n50`."""
+    man = dict(ds.manifest)
+    man["forest"] = _write_forest(ds.root, sr16)
     man["bytes_total"] = dir_bytes(ds.root)
     with open(os.path.join(ds.root, MANIFEST_NAME), "w") as f:
         json.dump(man, f, indent=2, ensure_ascii=False)
