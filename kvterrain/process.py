@@ -92,6 +92,7 @@ STAGES = (
     ("carve_lakes",    "carving lake beds",                 0.08),
     ("surface_pyramid", "building the water-surface pyramid", 0.06),
     ("water_id",       "classifying water & lake identity", 0.06),
+    ("carve_ocean",    "carving the seabed",                0.04),
     ("river_network",  "sampling the river polyline network", 0.04),
     ("hierarchy",      "building the depression hierarchy", 0.04),
     ("water_audit",    "auditing water against the hierarchy", 0.05),
@@ -211,6 +212,7 @@ def run_process(
     lake_bed_model = lakebed.DEFAULT_MODEL
     lake_bed_params = None
     lake_bed_report: dict = {}
+    sea_bed_report: dict = {}
     mouth_params = None
     shore_params = None
     shores = None
@@ -669,6 +671,27 @@ def run_process(
         water_id_leaf = waterid.build_water_id(water_leaf, ocean)
         water_id_levels = waterid.build_water_id_pyramid(water_id_leaf, plan.num_levels)
 
+        # 5b. THE SEABED. Kartverket gives the sea as 0 m with nothing below it, so
+        #     the ocean plane needs a floor carved under it. After the ocean mask,
+        #     which is read off the sea's own surface, and before anything that reads
+        #     the ground as shipped. The terrain model whatever the lakes use: the
+        #     ramp is a lake's, flat from 20 m down. The sea goes on past the map, so
+        #     its edge is never shore.
+        stages.begin("carve_ocean")
+        leaf, sea_bed_report = lakebed.build_lake_beds(
+            leaf,
+            np.where(ocean, water.TYPE_LAKE, water.TYPE_LAND).astype(
+                water_leaf.type.dtype),
+            plan.spacing_m,
+            surface_moh=np.where(ocean, np.float32(ocean_level_m), np.float32(np.nan)),
+            ground_m=lake_ground,
+            world_origin=(plan.origin_x, plan.origin_y),
+            params=lake_bed_params,
+            edge_is_shore=False,
+            shore_8_connected=lake_shore_8,
+            progress=stages.within,
+        )
+
         # 6. The polylines. Open-channel `level` comes directly from the shaped
         #    vertices that were spread into the raster, avoiding a lossy
         #    nearest-pixel readback, and `z` is that level less the channel's depth.
@@ -767,7 +790,8 @@ def run_process(
             # 8. Match authored lakes to nodes and audit rivers and depressions.
             #    Writes each matched lake into its node, so it runs before packing.
             stages.begin("water_audit")
-            audit = wateraudit.run_audit(plan, hier, codes0, water_leaf, river_net)
+            audit = wateraudit.run_audit(plan, hier, codes0, water_leaf, ocean,
+                                         river_net)
 
         water_params = {
             "river_width_scale": raster_opts.get("width_scale", 1.0),
@@ -931,6 +955,11 @@ def run_process(
                          "without a carve the water plane and the terrain are "
                          "coincident. Safe for the solver: ramped, never breaks "
                          "the rim, and the lake level is authored and pinned.",
+        }
+        wsurf["sea_bathymetry"] = {
+            "method": "the terrain lake bed model (lake_bathymetry) on the ocean "
+                      "samples at ocean_level_m, with the map edge as open sea",
+            **sea_bed_report,
         }
         wsurf["river_bathymetry"] = {
             "enabled": True,

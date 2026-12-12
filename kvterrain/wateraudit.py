@@ -515,7 +515,7 @@ def audit_rivers(plan, h: H.Hierarchy, codes: np.ndarray, wg: kvwater.WaterGrid,
 # Unexplained depressions                                                      #
 # --------------------------------------------------------------------------- #
 
-def unexplained_depressions(plan, h: H.Hierarchy, tin, tout, *,
+def unexplained_depressions(plan, h: H.Hierarchy, ocean: np.ndarray, tin, tout, *,
                             min_depth_m: float = UNEXPLAINED_MIN_DEPTH_M,
                             min_area_m2: float = UNEXPLAINED_MIN_AREA_M2,
                             limit: int = UNEXPLAINED_LIMIT) -> tuple[list, int, int]:
@@ -525,7 +525,10 @@ def unexplained_depressions(plan, h: H.Hierarchy, tin, tout, *,
     depth = (nodes["spill_m"] - nodes["floor_m"]).astype(np.float64)
     has = (nodes["flags"] & H.FLAG_HAS_SPILL) != 0
     lake = (nodes["flags"] & H.FLAG_AUTHORED_LAKE) != 0
-    cand = has & ~lake & (depth >= min_depth_m) & (area >= min_area_m2)
+    # Hollows in the made-up seabed are under the sea whatever their depth.
+    seabed = np.zeros(n, dtype=bool)
+    seabed[has] = ocean.ravel()[nodes["floor_cell"][has].astype(np.int64)]
+    cand = has & ~lake & ~seabed & (depth >= min_depth_m) & (area >= min_area_m2)
 
     # Exclude anything containing a lake node or inside one: order nodes by tin and
     # count lake nodes in each [tin, tout) range with a prefix sum.
@@ -601,7 +604,7 @@ def unexplained_depressions(plan, h: H.Hierarchy, tin, tout, *,
 # --------------------------------------------------------------------------- #
 
 def run_audit(plan: core.GridPlan, h: H.Hierarchy, codes: np.ndarray,
-              wg: kvwater.WaterGrid, river_net) -> dict:
+              wg: kvwater.WaterGrid, ocean: np.ndarray, river_net) -> dict:
     tin, tout = H.subtree_intervals(h.nodes)
     inflow = {j.lake_id for j in (river_net.junctions if river_net else [])
               if j.kind == rivernet.JUNCTION_INFLOW}
@@ -611,7 +614,7 @@ def run_audit(plan: core.GridPlan, h: H.Hierarchy, codes: np.ndarray,
                                                   river_net.segments)
     else:
         rivers, walked, minor_pits = [], 0, 0
-    deps, dep_total, dep_joins = unexplained_depressions(plan, h, tin, tout)
+    deps, dep_total, dep_joins = unexplained_depressions(plan, h, ocean, tin, tout)
 
     def count(rows, key="status"):
         c: dict = {}
@@ -663,7 +666,8 @@ def run_audit(plan: core.GridPlan, h: H.Hierarchy, codes: np.ndarray,
                            "candidates, ranked by area x depth; a depression that "
                            "spills into a matched lake at or below its level joins "
                            "that lake and is only counted "
-                           "(summary.depressions_joining_a_lake)",
+                           "(summary.depressions_joining_a_lake), and hollows in "
+                           "the seabed are left out",
         },
         "summary": summary,
         "lakes": lakes,

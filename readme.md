@@ -754,6 +754,11 @@ and leaves the water surface where the ground is:
   `--lake-bed ramp` restores the legacy carve: a straight ramp at
   `--lake-shore-slope` (1.0 m per m) down to `--lake-max-depth` (20 m), flat from
   there inward, sized only so the renderer reads the water as opaque.
+- **The sea** arrives as a flat 0 m with no seabed. Once the ocean is classified, the
+  same terrain model carves a bed under it (whatever `--lake-bed` is), with two
+  differences: there are no surveys, and the map edge is open sea, not shore. Land
+  and the coastline keep their heights. The depth has no ceiling unless
+  `--lake-bed-max-depth` sets one.
 - **Rivers** are not cut by the export. heights.atlas is base ground: on the
   river mask (each centreline buffered to its width, all samples touched, plus
   the N50 river areas) the ground is the river's level, lowered or lifted to it,

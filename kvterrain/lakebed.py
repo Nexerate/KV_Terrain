@@ -59,6 +59,10 @@ the 8-connected shore ring and the map edge (with `edge_is_shore`) sit exactly o
 the waterline, island samples keep their DTM height, and nothing outside a lake is
 touched — so no rim is ever lowered. Closed sub-basins inside a bed are allowed
 (owner, 2026-09-29): a drained lake leaves water in its hollows.
+
+The sea gets its bed here too (`process`, the carve_ocean stage): Kartverket gives it
+as 0 m with nothing below, so without one the ocean has no depth. It is one more
+body, with no survey and with the map edge as open water rather than shore.
 """
 
 from __future__ import annotations
@@ -472,6 +476,12 @@ def _cut_body(lake_all: np.ndarray, body_lbl: np.ndarray, idx: int, sl: tuple,
         padded[1:-1, 0] = water[:, 0] & edge_val
     if touches[3]:
         padded[1:-1, -1] = water[:, -1] & edge_val
+    # A water corner of the map is no more a shore than its edges are. Only a map
+    # that is water throughout keeps dry corners: a distance needs some shore.
+    if edge_val and not water.all():
+        for r, c in ((0, 0), (0, -1), (-1, 0), (-1, -1)):
+            padded[r, c] = water[r, c] and touches[0 if r == 0 else 1] \
+                and touches[2 if c == 0 else 3]
     d_px = distance_transform_edt(padded)[1:-1, 1:-1].astype(np.float32)
     # Anchor on the waterline: the outermost wet sample is one cell from dry land
     # (bathymetry.SHORE_ANCHOR_M).
