@@ -458,6 +458,9 @@ def _report_export(a, res, want_water: bool) -> None:
             print(f"  + lake beds carved on a straight ramp to {a.lake_max_depth:.1f} m "
                   f"over {lb.get('shore_ramp_m', 0.0):.0f} m of shore "
                   f"({a.lake_shore_slope:g} m per m, min {a.lake_min_depth:.1f} m)")
+        sea = wm.get("sea_bathymetry", {}).get("body_max_depth_m")
+        if sea:
+            print(f"  + seabed carved under the ocean, deepest {sea['max']:.1f} m")
         print(f"  + river beds carved at the Q-derived hydraulic width "
               f"(order still sets depth, × {a.river_depth_scale:g}); the surface is level across each "
               f"channel and holds water within {a.river_bank_tolerance:.1f} m of it")
@@ -887,8 +890,8 @@ def _add_process_args(p):
                         "shoreline. 0 disables.")
     p.add_argument("--ocean-level", type=float, default=0.0, dest="ocean_level",
                    help="sea level in metres above sea level for the Ocean class. "
-                        "Kartverket heights are m.o.h., so 0 is real sea level; the "
-                        "consuming world's ocean plane height is a runtime concern. "
+                        "Kartverket heights are m.o.h., so 0 is real sea level, "
+                        "where the runtime draws its ocean plane. "
                         "Ocean is flood-filled from the map edges, not thresholded.")
     p.add_argument("--river-vertex-stride-m", type=float, default=None,
                    dest="river_vertex_stride",

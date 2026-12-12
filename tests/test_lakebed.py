@@ -201,3 +201,32 @@ def test_a_lake_mostly_outside_the_region_is_not_forced_to_the_survey_max():
     e = rep["surveyed_lakes"][0]
     assert e["tier"] == "synthetic" and e["in_region_share"] == 0.25
     assert (LEVEL - out)[lake].max() < 500.0
+
+
+def _sea_bed(sea):
+    """The bed of a sea at 0 m, as the carve_ocean stage builds it, as depths."""
+    yy = np.mgrid[0:sea.shape[0], 0:sea.shape[1]][0]
+    ground = np.where(sea, 0.0, 30.0 + 0.1 * yy).astype(np.float32)
+    out, _ = lakebed.build_lake_beds(
+        ground, np.where(sea, lakebed.TYPE_LAKE_VALUE, 0).astype(np.uint8), SP,
+        surface_moh=np.where(sea, 0.0, np.nan).astype(np.float32), ground_m=ground,
+        params=lakebed.LakeBedParams(noise_amplitude=0.0, detail_m=0.0),
+        edge_is_shore=False, shore_8_connected=True)
+    assert np.array_equal(out[~sea], ground[~sea])
+    return -out
+
+
+def test_the_sea_keeps_deepening_to_the_map_edge_and_its_corners():
+    sea = np.zeros((120, 120), bool)
+    sea[:, 40:] = True                      # a straight coast; the rest is open sea
+    d = _sea_bed(sea)
+    assert np.allclose(d[:, 40], 0.0)       # the shore stays at sea level
+    for row in (0, 60, -1):
+        assert (np.diff(d[row, 41:]) > -0.2).all()
+    for corner in (d[0, -1], d[-1, -1]):
+        assert corner > 0.9 * d[60, -1]
+
+
+def test_a_map_of_only_sea_still_gets_a_bed():
+    d = _sea_bed(np.ones((60, 60), bool))
+    assert np.isfinite(d).all() and d.max() > 0

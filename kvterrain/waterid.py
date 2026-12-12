@@ -83,9 +83,9 @@ WATER_ID_FILE = "water_id.atlas"
 WATER_ID_NODATA = CODE_DRY
 LAKE_ISLANDS_FILE = "lake_islands.bin"
 
-# Kartverket heights are metres above sea level, so real sea level is 0. (The
-# consuming world renders its ocean plane at a different height in ITS units;
-# that is a runtime concern and must not leak into the source data.)
+# Kartverket heights are metres above sea level, so real sea level is 0. The
+# runtime's water materials draw their ocean plane at the same height
+# (_OceanHeight), over the seabed the carve_ocean stage builds below it.
 DEFAULT_OCEAN_LEVEL_M = 0.0
 
 assert LAKE_ID_BASE + kvwater.MAX_LOCAL_LAKE_ID <= 65535, \

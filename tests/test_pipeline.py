@@ -6,7 +6,7 @@ import os
 import numpy as np
 import pytest
 
-from kvterrain import bathymetry, core, exports, water
+from kvterrain import bathymetry, core, exports, water, waterid
 from kvterrain.fetch import synthetic_height_fetcher
 
 
@@ -293,3 +293,25 @@ def test_area_beds_mark_area_rivers_and_round_trip(tmp_path):
     assert np.allclose(depth.ravel()[idx], 1.5)
     assert (back.ravel()[idx] == owner).all()
     assert (back < 0).sum() == SY * SX - idx.size
+
+
+def test_the_sea_gets_a_bed_and_the_coast_keeps_its_height(tmp_path):
+    """A coast at 0 m: the ocean is carved below sea level, the land is not, and
+    the sea is still labelled ocean."""
+    def coast(*args, **kw):
+        h = synthetic_height_fetcher(*args, **kw)
+        h = np.maximum(h - np.nanmin(h) + 1.0, 1.0)
+        h[:, : h.shape[1] // 3] = 0.0
+        return h
+
+    plan = core.plan_grid(8.30, 61.28, 8.36, 61.31, spacing_m=25.0, tile_cells=32)
+    res = core.run_export(plan, str(tmp_path), fetcher=coast, server_url="(demo)",
+                          include_water=True,
+                          water_opts={"fetcher": water.synthetic_water_features})
+    ocean = res.water_id_leaf == waterid.CODE_OCEAN
+    assert ocean.any()
+    assert (res.terrain_leaf[ocean] <= 0).all() and res.terrain_leaf[ocean].min() < -2
+    dry = res.water_id_leaf == waterid.CODE_DRY
+    assert res.terrain_leaf[dry].min() >= 0
+    m = json.load(open(tmp_path / "manifest.json"))
+    assert m["water_surface"]["sea_bathymetry"]["bodies"] >= 1
